@@ -5,6 +5,7 @@ import UIKit
 struct CaptionSegmentRow: View {
     let segment: CaptionSegment
     let showsTranslation: Bool
+    let isTranslationPending: Bool
     /// 译文生成失败时展示提示与重试按钮
     var showTranslationFailure = false
     /// 历史会话中给 AI 润色内容加彩色光效卡片
@@ -13,42 +14,32 @@ struct CaptionSegmentRow: View {
     var onRetryTranslation: (() -> Void)? = nil
     /// 可选的 AI 润色回调；为 nil 时不显示润色按钮
     var onPolishRequest: (() -> Void)? = nil
-    /// 入场动画开始时回调，用于把 hasAnimated 写回数据源，避免列表复用重播
-    var onReveal: (() -> Void)? = nil
     /// 单击原文单词时回调（单词, 所在句子）
     var onWordTap: ((_ word: String, _ sentence: String) -> Void)? = nil
     let speaker: CaptionSpeaker?
 
-    /// 原文 / 译文的模糊渐显进度
-    @State private var originalProgress: Double
-    @State private var translatedProgress: Double
-    /// 本次实例是否已经触发过入场动画
-    @State private var didTriggerReveal = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         segment: CaptionSegment,
         showsTranslation: Bool = true,
+        isTranslationPending: Bool = false,
         showTranslationFailure: Bool = false,
         showsPolishedHighlight: Bool = false,
         onRetryTranslation: (() -> Void)? = nil,
         onPolishRequest: (() -> Void)? = nil,
-        onReveal: (() -> Void)? = nil,
         onWordTap: ((_ word: String, _ sentence: String) -> Void)? = nil,
         speaker: CaptionSpeaker? = nil
     ) {
         self.segment = segment
         self.showsTranslation = showsTranslation
+        self.isTranslationPending = isTranslationPending
         self.showTranslationFailure = showTranslationFailure
         self.showsPolishedHighlight = showsPolishedHighlight
         self.onRetryTranslation = onRetryTranslation
         self.onPolishRequest = onPolishRequest
-        self.onReveal = onReveal
         self.onWordTap = onWordTap
         self.speaker = speaker
-        // 新卡片以不可见文字参与布局，等一帧后再模糊淡入；
-        // 历史或已播放过的卡片直接以最终状态显示
-        _originalProgress = State(initialValue: segment.hasAnimated ? 1 : 0)
-        _translatedProgress = State(initialValue: segment.hasAnimated ? 1 : 0)
     }
 
     var body: some View {
@@ -59,62 +50,27 @@ struct CaptionSegmentRow: View {
         CaptionSpeakerStyle.lineColor(for: speaker)
     }
 
-    /// 气泡本体：内容、入场动画与长按菜单
+    /// 气泡本体：原文保持清晰，只有译文区域负责异步过渡。
     private var bubble: some View {
         VStack(alignment: .leading, spacing: 6) {
             WordFlowText(
                 text: segment.originalText,
                 font: .body,
-                blurProgress: originalProgress,
                 onWordTap: { word in
                     onWordTap?(word, segment.originalText)
                 }
             )
             .frame(maxWidth: .infinity, alignment: .leading)
-            .offset(y: CGFloat(max(0, 1 - originalProgress)) * 10)
             .captionAccentLine(accentLineColor, isVisible: !showsTranslation)
 
             if showsTranslation {
-                translationContent
+                translationArea
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .captionBubbleStyle()
-        .onChange(of: segment.displayTranslatedText) { oldValue, newValue in
-            // 译文是异步回填的：首次出现时同样播一遍模糊 + 上浮动画
-            guard oldValue == nil, newValue != nil else { return }
-            translatedProgress = 0
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 16_000_000)
-                withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
-                    translatedProgress = 1
-                }
-            }
-        }
-        .task(id: segment.id) {
-            // 离屏取消后重新出现时，直接落到最终状态，避免文字停在透明
-            guard !segment.hasAnimated, !didTriggerReveal else {
-                if originalProgress < 1 { originalProgress = 1 }
-                if translatedProgress < 1 { translatedProgress = 1 }
-                return
-            }
-            didTriggerReveal = true
-            // 稍等一帧，让卡片插入动画先开始，再让文字模糊淡入
-            try? await Task.sleep(nanoseconds: 60_000_000)
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.86)) {
-                originalProgress = 1
-            }
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.86).delay(0.12)) {
-                translatedProgress = 1
-            }
-            // 动画播完再回写标记，避免列表在动画首帧重算造成卡顿
-            try? await Task.sleep(nanoseconds: 750_000_000)
-            if originalProgress < 1 { originalProgress = 1 }
-            if translatedProgress < 1 { translatedProgress = 1 }
-            onReveal?()
-        }
         .contextMenu {
             Button {
                 UIPasteboard.general.string = segment.originalText
@@ -147,21 +103,36 @@ struct CaptionSegmentRow: View {
         }
     }
 
+    private var translationArea: some View {
+        ZStack(alignment: .topLeading) {
+            translationContent
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: segment.displayTranslatedText != nil)
+    }
+
     @ViewBuilder
     private var translationContent: some View {
         if let translated = segment.displayTranslatedText {
             if showsPolishedHighlight, segment.polishedText != nil {
                 polishedCard(translated)
+                    .transition(.opacity)
             } else {
                 Text(translated)
                     .font(.subheadline)
                     .foregroundStyle(segment.polishedText == nil ? .secondary : .primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textRenderer(BlurTextRenderer(progress: translatedProgress))
-                    .offset(y: CGFloat(max(0, 1 - translatedProgress)) * 8)
                     .captionAccentLine(accentLineColor)
+                    .transition(.opacity)
             }
+        } else if isTranslationPending {
+            // 为异步译文预留一行，常见的短译文出现时卡片无需再增高。
+            Text("译文")
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .hidden()
+                .accessibilityHidden(true)
+                .transition(.identity)
         } else if showTranslationFailure {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.circle.fill")

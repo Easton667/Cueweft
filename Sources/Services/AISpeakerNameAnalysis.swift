@@ -2,9 +2,15 @@ import Foundation
 
 /// 只传本次分析所需的原文、行号和说话人编号。
 struct AISpeakerNameLine: Encodable, Equatable {
+    let segmentID: UUID
     let line: Int
     let speaker: Int?
     let text: String
+
+    // 片段标识只用于本地检查说话人归属是否变化。
+    private enum CodingKeys: String, CodingKey {
+        case line, speaker, text
+    }
 }
 
 enum AISpeakerNameAnalysis {

@@ -223,10 +223,10 @@ extension LiveCaptionsView {
         return CaptionSegmentRow(
             segment: segment,
             showsTranslation: settings.realtimeTranslationEnabled,
+            isTranslationPending: viewModel.translationIDsInFlight.contains(segment.id),
             showTranslationFailure: viewModel.failedTranslationIDs.contains(segment.id),
             onRetryTranslation: { viewModel.retryTranslation(for: segment) },
             onPolishRequest: { polish(segment) },
-            onReveal: { viewModel.markSegmentAnimated(segment.id) },
             onWordTap: { word, sentence in
                 wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
             },

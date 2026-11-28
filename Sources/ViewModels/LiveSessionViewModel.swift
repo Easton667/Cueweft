@@ -24,6 +24,7 @@ final class LiveSessionViewModel: ObservableObject {
     @Published var segments: [CaptionSegment] = []
     /// 译文生成失败的片段（用于显示提示与重试按钮）
     @Published var failedTranslationIDs: Set<UUID> = []
+    @Published var translationIDsInFlight: Set<UUID> = []
     @Published var livePartialText = ""
     /// 等待 AI 整理分段的已识别文本（实时气泡会继续展示）
     @Published var pendingText = ""
@@ -116,7 +117,6 @@ final class LiveSessionViewModel: ObservableObject {
 
     var pendingChunks: [PendingSpeechChunk] = []
     var segmentationTask: Task<Void, Never>?
-    var translationIDsInFlight: Set<UUID> = []
     var isSegmentingPending = false
     /// 已落库的最近几段字幕，作为 AI 分段的上下文
     var recentSegmentContext: [String] = []

@@ -18,7 +18,7 @@ extension View {
         after previousSpeaker: CaptionSpeaker?,
         hasPrevious: Bool
     ) -> some View {
-        let isContinuation = speaker != nil && speaker?.number == previousSpeaker?.number
+        let isContinuation = CaptionSpeakerStyle.continuesTurn(speaker, after: previousSpeaker)
         let gap: CGFloat
         if isContinuation {
             gap = 5
@@ -28,7 +28,9 @@ extension View {
 
         return VStack(alignment: .leading, spacing: 5) {
             if !isContinuation, let speaker {
-                let displayName = name ?? speaker.fallbackName
+                let displayName = CaptionSpeakerStyle.displayName(
+                    for: speaker, inferredName: name, after: previousSpeaker
+                )
                 Text(displayName)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)

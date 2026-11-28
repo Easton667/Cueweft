@@ -1,19 +1,17 @@
 import NaturalLanguage
 import SwiftUI
+import UIKit
 
 /// 把句子拆成可点击单词的文本视图：单击查词，横向滑动可选中一组单词并翻译
 struct WordFlowText: View {
     let text: String
     let font: Font
     var color: Color = .primary
-    /// 入场渐显进度（0 = 模糊透明，1 = 清晰）
-    var blurProgress: Double = 1
     var onWordTap: (String) -> Void
 
     @State private var wordFrames: [Int: CGRect] = [:]
     @State private var selection: ClosedRange<Int>?
     @State private var selectionAnchor: Int?
-    @State private var isSelecting = false
 
     private let coordinateSpace = "wordFlow"
 
@@ -50,52 +48,49 @@ struct WordFlowText: View {
         }
         .coordinateSpace(name: coordinateSpace)
         .onPreferenceChange(WordFramePreferenceKey.self) { wordFrames = $0 }
-        .simultaneousGesture(selectionGesture(pieces: pieces))
-        .opacity(min(1, max(0.08, blurProgress)))
-        .blur(radius: CGFloat(max(0, (1 - blurProgress) * 3)))
+        .gesture(HorizontalWordPan(
+            canStartAt: { isOverWord($0) },
+            onDrag: { start, location in updateSelection(from: start, to: location) },
+            onEnd: { finishSelection(pieces: pieces) },
+            onCancel: { resetSelection() }
+        ))
+        .onDisappear { resetSelection() }
     }
 
     private func isSelected(_ index: Int) -> Bool {
         selection?.contains(index) ?? false
     }
 
-    /// 横向拖动时按经过的单词连成一段选区；纵向拖动交给外层滚动
-    private func selectionGesture(pieces: [WordPiece]) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .named(coordinateSpace))
-            .onChanged { value in
-                let horizontal = abs(value.translation.width)
-                let vertical = abs(value.translation.height)
-                if !isSelecting {
-                    guard horizontal > 10, horizontal > vertical * 1.3 else { return }
-                    guard let anchor = wordIndex(at: value.startLocation) else { return }
-                    selectionAnchor = anchor
-                    selection = anchor...anchor
-                    isSelecting = true
-                }
-                guard let anchor = selectionAnchor,
-                      let current = wordIndex(at: value.location) else { return }
-                selection = min(anchor, current)...max(anchor, current)
+    private func isOverWord(_ point: CGPoint) -> Bool {
+        wordFrames.values.contains { $0.contains(point) }
+    }
+
+    private func updateSelection(from start: CGPoint, to location: CGPoint) {
+        if selectionAnchor == nil {
+            selectionAnchor = wordFrames.first { $0.value.contains(start) }?.key
+        }
+        guard let anchor = selectionAnchor, let current = wordIndex(at: location) else { return }
+        selection = min(anchor, current)...max(anchor, current)
+    }
+
+    private func finishSelection(pieces: [WordPiece]) {
+        defer { resetSelection() }
+        guard let range = selection, range.lowerBound != range.upperBound else { return }
+        // 按原文拼接，中文等无空格语言不额外插入空格。
+        let phrase = pieces
+            .filter { piece in
+                guard let index = piece.wordIndex else { return false }
+                return range.contains(index)
             }
-            .onEnded { _ in
-                defer {
-                    isSelecting = false
-                    selectionAnchor = nil
-                    selection = nil
-                }
-                guard isSelecting, let range = selection,
-                      range.lowerBound != range.upperBound else { return }
-                // 直接拼接所选片段的原文，中文等无空格语言不会被强行加空格
-                let phrase = pieces
-                    .filter { piece in
-                        guard let index = piece.wordIndex else { return false }
-                        return range.contains(index)
-                    }
-                    .map(\.text)
-                    .joined()
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !phrase.isEmpty else { return }
-                onWordTap(phrase)
-            }
+            .map(\.text)
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !phrase.isEmpty { onWordTap(phrase) }
+    }
+
+    private func resetSelection() {
+        selectionAnchor = nil
+        selection = nil
     }
 
     /// 找到坐标所在的单词；落在词间空隙或跨行时取最近的一个
@@ -115,6 +110,80 @@ struct WordFlowText: View {
             hypot($0.value.midX - point.x, $0.value.midY - point.y)
                 < hypot($1.value.midX - point.x, $1.value.midY - point.y)
         })?.key
+    }
+}
+
+/// 在 UIKit 尚未接受拖动时判断方向，竖滑可以从单词上直接开始。
+private struct HorizontalWordPan: UIGestureRecognizerRepresentable {
+    let canStartAt: (CGPoint) -> Bool
+    let onDrag: (CGPoint, CGPoint) -> Void
+    let onEnd: () -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(converter: converter, canStartAt: canStartAt)
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.canStartAt = canStartAt
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        switch pan.state {
+        case .began, .changed, .ended:
+            guard let start = context.coordinator.startLocation else { return }
+            onDrag(start, context.converter.localLocation)
+            if pan.state == .ended {
+                context.coordinator.startLocation = nil
+                onEnd()
+            }
+        case .cancelled, .failed:
+            context.coordinator.startLocation = nil
+            onCancel()
+        default:
+            break
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private let converter: CoordinateSpaceConverter
+        var canStartAt: (CGPoint) -> Bool
+        var startLocation: CGPoint?
+
+        init(converter: CoordinateSpaceConverter, canStartAt: @escaping (CGPoint) -> Bool) {
+            self.converter = converter
+            self.canStartAt = canStartAt
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            startLocation = nil
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let motion = converter.localTranslation ?? pan.translation(in: pan.view)
+            let direction = motion == .zero ? converter.localVelocity ?? pan.velocity(in: pan.view) : motion
+            guard abs(direction.x) > abs(direction.y) * 1.3 else { return false }
+            let location = converter.localLocation
+            let start = CGPoint(x: location.x - motion.x, y: location.y - motion.y)
+            guard canStartAt(start) else { return false }
+            startLocation = start
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // 列表等横滑识别器判断方向。竖向时它立即失败，列表接管滚动。
+            guard let scrollView = otherGestureRecognizer.view as? UIScrollView else { return false }
+            return otherGestureRecognizer === scrollView.panGestureRecognizer
+        }
     }
 }
 

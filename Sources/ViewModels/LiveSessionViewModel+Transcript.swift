@@ -12,13 +12,6 @@ extension LiveSessionViewModel {
         sessionStart = Date()
     }
 
-    /// 字幕气泡入场动画已播放，写回标记避免列表复用或滚动复现时重播
-    func markSegmentAnimated(_ segmentID: UUID) {
-        guard let index = segments.firstIndex(where: { $0.id == segmentID }),
-              !segments[index].hasAnimated else { return }
-        segments[index].hasAnimated = true
-    }
-
     /// AI 润色结果回填到对应字幕片段
     func applyPolishedText(_ text: String, to segmentID: UUID, in recordingID: UUID) {
         if sessionID == recordingID, let index = segments.firstIndex(where: { $0.id == segmentID }) {

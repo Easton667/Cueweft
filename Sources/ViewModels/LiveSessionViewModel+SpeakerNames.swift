@@ -31,11 +31,12 @@ extension LiveSessionViewModel {
     /// 说话人分离往往晚于文字结果。补齐最近字幕的说话人，再让 AI 读同一段对话。
     func updateCaptionSpeakers() {
         guard settings.speakerDiarizationExperiment, state == .listening else { return }
-        for index in segments.indices.suffix(32) where segments[index].speaker == nil {
+        for index in segments.indices.suffix(32) {
             let time = segments[index].startTime
-            if let speaker = speakerDiarization.speaker(for: time, allowsNearbyMatch: false) {
-                segments[index].speaker = speaker
-            }
+            guard let speaker = speakerDiarization.speaker(for: time, allowsNearbyMatch: false),
+                  segments[index].speaker?.number != speaker.number else { continue }
+            // 后续窗口若纠正了说话人分组，近期字幕同步换人。
+            segments[index].speaker = speaker
         }
         scheduleSpeakerNameAnalysis()
     }
@@ -64,6 +65,7 @@ extension LiveSessionViewModel {
         }) else { return nil }
         return recent.enumerated().map { index, segment in
             AISpeakerNameLine(
+                segmentID: segment.id,
                 line: index + 1,
                 speaker: segment.speaker?.number,
                 text: String(segment.originalText.suffix(180))
@@ -96,8 +98,21 @@ extension LiveSessionViewModel {
         speakerNameAnalysis.isRunning = false
         guard canAnalyzeSpeakerNames else { return }
 
-        applySpeakerNames(inferred, to: recordingID)
+        if hasUnchangedSpeakerAssignments(for: lines) {
+            applySpeakerNames(inferred, to: recordingID)
+        }
         enqueueSpeakerNameAnalysis(after: state == .ended ? .zero : .seconds(8))
+    }
+
+    private func hasUnchangedSpeakerAssignments(for lines: [AISpeakerNameLine]) -> Bool {
+        let ids = Set(lines.map(\.segmentID))
+        let assignments = Dictionary(uniqueKeysWithValues: segments.lazy
+            .filter { ids.contains($0.id) }
+            .map { ($0.id, $0.speaker?.number) })
+        return lines.allSatisfy { line in
+            guard let number = assignments[line.segmentID] else { return false }
+            return number == line.speaker
+        }
     }
 
     private func applySpeakerNames(_ inferred: [Int: String], to recordingID: UUID) {
