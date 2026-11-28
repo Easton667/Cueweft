@@ -1,179 +1,298 @@
 import SwiftUI
 import UIKit
 
+enum CaptionScrollLock: Equatable {
+    case off
+    case fixed
+    case timed(ContinuousClock.Instant)
+}
+
+struct ScrollLockAdjustment {
+    let startingSeconds: Int
+    let startedAt = ContinuousClock().now
+    var previewSeconds: Int
+
+    init(startingSeconds: Int) {
+        self.startingSeconds = startingSeconds
+        previewSeconds = startingSeconds
+    }
+
+    func seconds(for translation: CGFloat) -> Int {
+        guard abs(translation) > 4 else { return startingSeconds }
+        let change = Int((translation / 3).rounded())
+        return min(30, max(0, startingSeconds - change))
+    }
+
+    func committedSeconds(for translation: CGFloat, now: ContinuousClock.Instant) -> Int {
+        if abs(translation) <= 4, startedAt.duration(to: now) < .milliseconds(250) {
+            return 0
+        }
+        return seconds(for: translation)
+    }
+}
+
 extension LiveCaptionsView {
-    private func lockAutoScroll(_ proxy: ScrollViewProxy) {
+    var canFollowLatestCaption: Bool {
+        scrollLock == .off && !isTranscriptUserScrolling
+            && !isScrollLockHandleVisible && lockTimeAdjustment == nil
+    }
+
+    func updateScrollLockVisibility(for phase: ScrollPhase) {
         guard viewModel.state == .listening else { return }
-        autoScrollLocked = true
-        autoScrollUnlockTask?.cancel()
-        let seconds = autoScrollResumeSeconds
-        guard seconds >= 1 else { return }
-        autoScrollUnlockTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            autoScrollLocked = false
-            // 倒计时结束平滑滑回最新位置，而不是等下一段文字突然拉过去
-            scrollToBottom(
-                proxy,
-                animated: true,
-                force: true,
-                animation: .spring(response: 0.55, dampingFraction: 0.82)
-            )
+        switch phase {
+        case .tracking:
+            isTranscriptUserScrolling = true
+        case .interacting, .decelerating:
+            isTranscriptUserScrolling = true
+            scrollLockHideTask?.cancel()
+            scrollLockHideTask = nil
+            withAnimation(.easeOut(duration: 0.16)) {
+                isScrollLockHandleVisible = true
+            }
+        case .idle, .animating:
+            isTranscriptUserScrolling = false
+            scheduleScrollLockHandleHide()
+        @unknown default:
+            isTranscriptUserScrolling = false
+            scheduleScrollLockHandleHide()
         }
     }
 
-    private func resumeAutoScroll(_ proxy: ScrollViewProxy) {
-        autoScrollUnlockTask?.cancel()
-        autoScrollLocked = false
-        scrollToBottom(proxy, animated: true, force: true)
+    func unlockWhenUserReachesBottom(from previousDistance: CGFloat, to distance: CGFloat) {
+        guard scrollLock != .off, isTranscriptUserScrolling, lockTimeAdjustment == nil,
+              previousDistance >= 16, distance < 16 else { return }
+        withAnimation(.easeOut(duration: 0.16)) {
+            scrollLock = .off
+        }
     }
 
-    /// 右侧悬浮控制：条纹定时手柄（常驻）+ 固定时的“回到最新”小舌
+    func resetScrollLockPresentation() {
+        isTranscriptUserScrolling = false
+        hideScrollLockHandle()
+        lockTimeAdjustment = nil
+    }
+
+    func resetScrollLock() {
+        resetScrollLockPresentation()
+        scrollLock = .off
+    }
+
+    func finishScrollLockAtDeadline(_ proxy: ScrollViewProxy) async {
+        guard case let .timed(deadline) = scrollLock else { return }
+        let remaining = ContinuousClock().now.duration(to: deadline)
+        if remaining > .zero { try? await Task.sleep(for: remaining) }
+        guard !Task.isCancelled, scrollLock == .timed(deadline) else { return }
+        withAnimation(.easeOut(duration: 0.16)) {
+            scrollLock = .off
+        }
+        guard !isTranscriptUserScrolling, lockTimeAdjustment == nil else { return }
+        resumeFollowingAfterLock(proxy)
+    }
+
     func autoScrollLockControl(_ proxy: ScrollViewProxy) -> some View {
-        VStack(spacing: 8) {
-            stripeTimeHandle(proxy)
-            if autoScrollLocked {
-                returnToLatestTab(proxy)
+        VStack(spacing: 4) {
+            if isScrollLockHandleVisible || lockTimeAdjustment != nil {
+                scrollLockWave
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+            }
+            if scrollLock != .off {
+                scrollLockIndicator(proxy)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
             }
         }
     }
 
-    private var lockTimeText: String {
-        autoScrollResumeSeconds >= 1 ? "\(Int(autoScrollResumeSeconds)) 秒" : "一直固定"
-    }
-
-    /// 条纹宽度（两端短、中间长），参考系统刻度的样子
-    private static let stripeWidths: [CGFloat] = [5, 6, 8, 11, 15, 22, 15, 11, 8, 6, 5]
-
-    private var stripeColor: Color {
-        autoScrollLocked ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.3)
-    }
-
-    private var stripeStrongColor: Color {
-        autoScrollLocked ? Color.accentColor : Color.primary.opacity(0.8)
-    }
-
-    /// 刻度条纹手柄：按住放大并在旁边显示时间，上下拖动定时，单点一直固定
-    private func stripeTimeHandle(_ proxy: ScrollViewProxy) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(Self.stripeWidths.enumerated()), id: \.offset) { index, width in
-                Capsule()
-                    .fill(index == Self.stripeWidths.count / 2 ? stripeStrongColor : stripeColor)
-                    .frame(width: width, height: 2)
+    private func scheduleScrollLockHandleHide() {
+        guard isScrollLockHandleVisible, scrollLockHideTask == nil else { return }
+        // 惯性滚动结束后短暂保留手柄，让手指有时间从列表移过去。
+        scrollLockHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(850))
+            guard !Task.isCancelled else { return }
+            scrollLockHideTask = nil
+            withAnimation(.easeOut(duration: 0.16)) {
+                isScrollLockHandleVisible = false
             }
         }
-        .frame(width: 26, alignment: .leading)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 7)
-        .frame(width: 34)
-        .background {
-            UnevenRoundedRectangle(
-                topLeadingRadius: 17,
-                bottomLeadingRadius: 17,
-                style: .continuous
+    }
+
+    private func hideScrollLockHandle() {
+        scrollLockHideTask?.cancel()
+        scrollLockHideTask = nil
+        isScrollLockHandleVisible = false
+    }
+
+    private var scrollLockWave: some View {
+        let isAdjusting = lockTimeAdjustment != nil
+        return ScrollLockWave(isPressed: isAdjusting, isFixed: scrollLock != .off)
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .updating($isLockHandlePressed) { _, pressed, _ in
+                        pressed = true
+                    }
+                    .onChanged { value in
+                        adjustScrollLockTime(by: value.translation.height)
+                    }
+                    .onEnded { value in
+                        guard let adjustment = lockTimeAdjustment else { return }
+                        let seconds = adjustment.committedSeconds(
+                            for: value.translation.height,
+                            now: ContinuousClock().now
+                        )
+                        setScrollLock(seconds: seconds)
+                    }
             )
-            .fill(.ultraThinMaterial)
-        }
-        .contentShape(Rectangle())
-        .scaleEffect(isLockTimeExpanded ? 1.28 : 1, anchor: .trailing)
-        .animation(.spring(response: 0.26, dampingFraction: 0.72), value: isLockTimeExpanded)
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    if lockTimeDragStart == nil {
-                        lockTimeDragStart = autoScrollResumeSeconds
-                        lockTimePressStartedAt = Date()
-                        withAnimation { isLockTimeExpanded = true }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        revealLockTimePopup()
+            .onChange(of: isLockHandlePressed) { _, pressed in
+                guard !pressed, let startedAt = lockTimeAdjustment?.startedAt else { return }
+                Task { @MainActor in
+                    // 让正常松手的提交先执行。系统打断手势只收起这次预览。
+                    await Task.yield()
+                    guard !isLockHandlePressed, lockTimeAdjustment?.startedAt == startedAt else { return }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        lockTimeAdjustment = nil
                     }
-                    // 轻微抖动不算调时间，避免单点被误判成拖动
-                    guard abs(value.translation.height) > 3 else { return }
-                    let start = lockTimeDragStart ?? 0
-                    let seconds = (start - value.translation.height / 3).rounded()
-                    let clamped = min(30, max(0, seconds))
-                    guard clamped != autoScrollResumeSeconds else { return }
-                    autoScrollResumeSeconds = clamped
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    lockAutoScroll(proxy)
-                    revealLockTimePopup()
                 }
-                .onEnded { value in
-                    let heldFor = lockTimePressStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-                    let isTap = heldFor < 0.3 && abs(value.translation.height) < 5
-                    lockTimeDragStart = nil
-                    lockTimePressStartedAt = nil
-                    withAnimation { isLockTimeExpanded = false }
-                    if isTap {
-                        // 单点：直接一直固定，仅变色，不浮出时间窗
-                        autoScrollResumeSeconds = 0
-                        lockAutoScroll(proxy)
-                        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-                        hideLockTimePopup()
-                    } else if autoScrollResumeSeconds < 1 {
-                        hideLockTimePopup()
-                    }
-                    // 定时值会在锁定期间持续显示在左侧小窗里
+            }
+            .overlay(alignment: .leading) {
+                if let adjustment = lockTimeAdjustment {
+                    scrollLockPreview(seconds: adjustment.previewSeconds)
+                        .alignmentGuide(.leading) { $0[HorizontalAlignment.trailing] + 16 }
+                        .transition(.blurReplace)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-        )
-        .overlay(alignment: .leading) {
-            if showLockTimePopup || (autoScrollLocked && autoScrollResumeSeconds >= 1) {
-                Text(lockTimeText)
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(autoScrollLocked ? Color.accentColor : Color.primary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .glassEffect(.regular, in: Capsule())
-                    .fixedSize()
-                    .offset(x: -62)
-                    .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .trailing)))
             }
-        }
-        .onChange(of: autoScrollLocked) { _, locked in
-            if !locked {
-                hideLockTimePopup()
-            }
-        }
-        .accessibilityLabel("字幕自动滚动定时：\(lockTimeText)，单点一直固定，按住上下拖动调时间")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("固定字幕滚动")
+            .accessibilityHint("轻点可一直固定，按住上下拖动可设定时间")
+            .accessibilityAction { setScrollLock(seconds: 0) }
     }
 
-    /// 从右边缘突起的箭头：点击回到最新字幕并解除固定
-    private func returnToLatestTab(_ proxy: ScrollViewProxy) -> some View {
+    private func adjustScrollLockTime(by translation: CGFloat) {
+        guard viewModel.state == .listening else { return }
+        if var adjustment = lockTimeAdjustment {
+            let seconds = adjustment.seconds(for: translation)
+            guard seconds != adjustment.previewSeconds else { return }
+            adjustment.previewSeconds = seconds
+            lockTimeAdjustment = adjustment
+            UISelectionFeedbackGenerator().selectionChanged()
+            return
+        }
+
+        let saved = autoScrollResumeSeconds.isFinite ? min(30, max(0, autoScrollResumeSeconds)) : 0
+        var adjustment = ScrollLockAdjustment(startingSeconds: saved >= 1 ? Int(saved) : 10)
+        adjustment.previewSeconds = adjustment.seconds(for: translation)
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.76)) {
+            lockTimeAdjustment = adjustment
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func setScrollLock(seconds: Int) {
+        guard viewModel.state == .listening else { return }
+        if seconds > 0 { autoScrollResumeSeconds = Double(seconds) }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.83)) {
+            lockTimeAdjustment = nil
+            hideScrollLockHandle()
+            scrollLock = seconds > 0
+                ? .timed(ContinuousClock().now.advanced(by: .seconds(seconds)))
+                : .fixed
+        }
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+    }
+
+    private func scrollLockPreview(seconds: Int) -> some View {
+        Text(seconds == 0 ? "一直固定" : "\(seconds) 秒")
+            .font(.footnote.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.regularMaterial, in: Capsule())
+            .fixedSize()
+    }
+
+    private func scrollLockIndicator(_ proxy: ScrollViewProxy) -> some View {
         Button {
+            withAnimation(.easeOut(duration: 0.16)) {
+                resetScrollLock()
+            }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            resumeAutoScroll(proxy)
+            resumeFollowingAfterLock(proxy)
         } label: {
-            Image(systemName: "chevron.left")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.secondary)
-                .frame(width: 34, height: 40)
-                .background {
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: 16,
-                        bottomLeadingRadius: 16,
-                        style: .continuous
-                    )
-                    .fill(.ultraThinMaterial)
+            Group {
+                switch scrollLock {
+                case let .timed(deadline):
+                    TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                        let parts = ContinuousClock().now.duration(to: deadline).components
+                        let seconds = max(0, parts.seconds + (parts.attoseconds > 0 ? 1 : 0))
+                        VStack(spacing: 2) {
+                            Text("\(seconds)")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .contentTransition(.numericText(countsDown: true))
+                            Text("秒")
+                                .font(.caption2.weight(.medium))
+                        }
+                        .animation(.easeInOut(duration: 0.16), value: seconds)
+                        .accessibilityLabel("剩余 \(seconds) 秒，取消定时")
+                    }
+                case .fixed:
+                    VStack(spacing: 2) {
+                        Text("固")
+                        Text("定")
+                    }
+                    .font(.caption2.weight(.medium))
+                    .accessibilityLabel("取消固定")
+                case .off:
+                    EmptyView()
                 }
+            }
+            .foregroundStyle(Color.accentColor)
+            .frame(width: 30, height: 52)
+            .background(.thinMaterial, in: Capsule())
+            .frame(width: 44, height: 54)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("回到最新")
+        .accessibilityHint("恢复跟随最新字幕")
     }
 
-    /// 显示时间气泡：按住期间实时反馈；定时值在锁定期间持续显示
-    private func revealLockTimePopup() {
-        withAnimation(.snappy(duration: 0.18)) {
-            showLockTimePopup = true
+    private func resumeFollowingAfterLock(_ proxy: ScrollViewProxy) {
+        scrollToBottom(
+            proxy,
+            animated: true,
+            force: true,
+            animation: .spring(response: 0.55, dampingFraction: 0.82)
+        )
+    }
+}
+
+/// 从中轴向两侧等距收短，横向和纵向都保持对称。
+private struct ScrollLockWave: View {
+    let isPressed: Bool
+    let isFixed: Bool
+    private static let heights: [CGFloat] = [5, 10, 18, 26, 18, 10, 5]
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(Self.heights.enumerated()), id: \.offset) { _, height in
+                Capsule()
+                    .frame(width: 2, height: height)
+            }
         }
-    }
-
-    /// 立即收起时间气泡（单点一直固定时不需要时间窗）
-    private func hideLockTimePopup() {
-        guard showLockTimePopup else { return }
-        withAnimation(.easeOut(duration: 0.18)) {
-            showLockTimePopup = false
+        .foregroundStyle(isPressed || isFixed ? Color.accentColor : Color.primary.opacity(0.75))
+        .frame(width: 36, height: 50)
+        .background {
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    Capsule().fill(Color.accentColor.opacity(isPressed ? 0.20 : isFixed ? 0.10 : 0))
+                }
+                .overlay {
+                    Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+                }
         }
+        .scaleEffect(isPressed ? 1.24 : 1, anchor: .trailing)
+        .animation(.spring(response: 0.28, dampingFraction: 0.76), value: isPressed)
+        .frame(width: 44, height: 54)
+        .contentShape(Rectangle())
     }
-
-    /// 长按字幕行触发 AI 润色
 }

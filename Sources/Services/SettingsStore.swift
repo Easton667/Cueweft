@@ -26,6 +26,7 @@ final class SettingsStore: ObservableObject {
     @AppStorage("keepScreenOnWhileRecognizing") private var keepScreenOnRaw = false
     /// 实验：本地说话人分离，给字幕标注说话人
     @AppStorage("speakerDiarizationExperiment") var speakerDiarizationExperiment = false
+    @AppStorage("speakerNameRecognitionEnabled") var speakerNameRecognitionEnabled = false
 
     // AI 底层配置保留（仅用于摘要数据兼容）
     @AppStorage("aiProviderModeRaw") private var aiProviderModeRaw = AIProviderMode.auto.rawValue

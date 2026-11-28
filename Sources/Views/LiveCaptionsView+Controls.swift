@@ -88,8 +88,7 @@ extension LiveCaptionsView {
     /// 实时翻译开关：录音开始后从主按钮左侧弹出
     private var translateToggle: some View {
         Button {
-            settings.realtimeTranslationEnabled.toggle()
-            settings.objectWillChange.send()
+            viewModel.setRealtimeTranslationEnabled(!settings.realtimeTranslationEnabled)
         } label: {
             Image(systemName: "translate")
                 .font(.system(size: 20, weight: .semibold))
@@ -100,7 +99,9 @@ extension LiveCaptionsView {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Circle())
-        .accessibilityLabel(settings.realtimeTranslationEnabled ? "关闭实时翻译" : "开启实时翻译")
+        .accessibilityLabel("实时翻译")
+        .accessibilityValue(settings.realtimeTranslationEnabled ? "开启" : "关闭")
+        .accessibilityHint(settings.realtimeTranslationEnabled ? "双击关闭" : "双击开启")
     }
 
     /// 主按钮：麦克风开始/停止；系统共享音频时为广播按钮

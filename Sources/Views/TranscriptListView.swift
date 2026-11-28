@@ -103,19 +103,19 @@ private struct TranscriptDetailView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(spacing: 10) {
-                if let summary = session.summary {
+            let snapshot = session
+            LazyVStack(spacing: 0) {
+                if let summary = snapshot.summary {
                     summaryCard(summary)
                         .transition(.blurReplace)
                 }
-                ForEach(session.segments) { segment in
-                    CaptionSegmentRow(
-                        segment: segment,
-                        showsPolishedHighlight: true,
-                        onPolishRequest: { polish(segment) },
-                        onWordTap: { word, sentence in
-                            wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
-                        }
+                ForEach(Array(snapshot.segments.enumerated()), id: \.element.id) { index, segment in
+                    let previousSpeaker = index > 0 ? snapshot.segments[index - 1].speaker : nil
+                    historyCaptionRow(
+                        segment,
+                        name: historySpeakerName(for: segment.speaker, in: snapshot),
+                        after: previousSpeaker,
+                        hasPrevious: index > 0 || snapshot.summary != nil
                     )
                 }
             }
@@ -140,6 +140,29 @@ private struct TranscriptDetailView: View {
                 }
             }
         }
+    }
+
+    private func historySpeakerName(for speaker: CaptionSpeaker?, in session: TranscriptSession) -> String? {
+        guard settings.speakerNameRecognitionEnabled, let speaker else { return nil }
+        return session.speakerNames?[speaker.number]
+    }
+
+    private func historyCaptionRow(
+        _ segment: CaptionSegment,
+        name: String?,
+        after previousSpeaker: CaptionSpeaker?,
+        hasPrevious: Bool
+    ) -> some View {
+        CaptionSegmentRow(
+            segment: segment,
+            showsPolishedHighlight: true,
+            onPolishRequest: { polish(segment) },
+            onWordTap: { word, sentence in
+                wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
+            },
+            speaker: segment.speaker
+        )
+        .captionRow(speaker: segment.speaker, name: name, after: previousSpeaker, hasPrevious: hasPrevious)
     }
 
     // MARK: - AI 摘要

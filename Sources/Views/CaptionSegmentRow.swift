@@ -4,6 +4,7 @@ import UIKit
 /// 单条字幕行：原文 + 译文（长按可拷贝 / AI 润色）
 struct CaptionSegmentRow: View {
     let segment: CaptionSegment
+    let showsTranslation: Bool
     /// 译文生成失败时展示提示与重试按钮
     var showTranslationFailure = false
     /// 历史会话中给 AI 润色内容加彩色光效卡片
@@ -16,8 +17,7 @@ struct CaptionSegmentRow: View {
     var onReveal: (() -> Void)? = nil
     /// 单击原文单词时回调（单词, 所在句子）
     var onWordTap: ((_ word: String, _ sentence: String) -> Void)? = nil
-    /// 实验性说话人标签，如「说话人 1」
-    var speakerLabel: String? = nil
+    let speaker: CaptionSpeaker?
 
     /// 原文 / 译文的模糊渐显进度
     @State private var originalProgress: Double
@@ -27,22 +27,24 @@ struct CaptionSegmentRow: View {
 
     init(
         segment: CaptionSegment,
+        showsTranslation: Bool = true,
         showTranslationFailure: Bool = false,
         showsPolishedHighlight: Bool = false,
         onRetryTranslation: (() -> Void)? = nil,
         onPolishRequest: (() -> Void)? = nil,
         onReveal: (() -> Void)? = nil,
         onWordTap: ((_ word: String, _ sentence: String) -> Void)? = nil,
-        speakerLabel: String? = nil
+        speaker: CaptionSpeaker? = nil
     ) {
         self.segment = segment
+        self.showsTranslation = showsTranslation
         self.showTranslationFailure = showTranslationFailure
         self.showsPolishedHighlight = showsPolishedHighlight
         self.onRetryTranslation = onRetryTranslation
         self.onPolishRequest = onPolishRequest
         self.onReveal = onReveal
         self.onWordTap = onWordTap
-        self.speakerLabel = speakerLabel
+        self.speaker = speaker
         // 新卡片以不可见文字参与布局，等一帧后再模糊淡入；
         // 历史或已播放过的卡片直接以最终状态显示
         _originalProgress = State(initialValue: segment.hasAnimated ? 1 : 0)
@@ -50,7 +52,11 @@ struct CaptionSegmentRow: View {
     }
 
     var body: some View {
-        bubble.padding(.horizontal, 12)
+        bubble
+    }
+
+    private var accentLineColor: Color {
+        CaptionSpeakerStyle.lineColor(for: speaker)
     }
 
     /// 气泡本体：内容、入场动画与长按菜单
@@ -66,46 +72,16 @@ struct CaptionSegmentRow: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
             .offset(y: CGFloat(max(0, 1 - originalProgress)) * 10)
+            .captionAccentLine(accentLineColor, isVisible: !showsTranslation)
 
-            if let translated = segment.displayTranslatedText {
-                if showsPolishedHighlight, segment.polishedText != nil {
-                    polishedCard(translated)
-                } else {
-                    HStack(alignment: .top, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(Color.accentColor)
-                            .frame(width: 3)
-                            .padding(.top, 2)
-                        Text(translated)
-                            .font(.subheadline)
-                            .foregroundStyle(segment.polishedText == nil ? .secondary : .primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textRenderer(BlurTextRenderer(progress: translatedProgress))
-                            .offset(y: CGFloat(max(0, 1 - translatedProgress)) * 8)
-                    }
-                }
-            } else if showTranslationFailure {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                    Text("译文未生成")
-                    Button {
-                        onRetryTranslation?()
-                    } label: {
-                        Text("重试")
-                            .fontWeight(.medium)
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if showsTranslation {
+                translationContent
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .captionBubbleStyle(speakerLabel: speakerLabel)
+        .captionBubbleStyle()
         .onChange(of: segment.displayTranslatedText) { oldValue, newValue in
             // 译文是异步回填的：首次出现时同样播一遍模糊 + 上浮动画
             guard oldValue == nil, newValue != nil else { return }
@@ -145,7 +121,7 @@ struct CaptionSegmentRow: View {
             } label: {
                 Label("拷贝原文", systemImage: "doc.on.doc")
             }
-            if let translated = segment.displayTranslatedText {
+            if showsTranslation, let translated = segment.displayTranslatedText {
                 Button {
                     UIPasteboard.general.string = translated
                 } label: {
@@ -161,7 +137,7 @@ struct CaptionSegmentRow: View {
                         )
                     }
                 }
-            } else if showTranslationFailure, let onRetryTranslation {
+            } else if showsTranslation, showTranslationFailure, let onRetryTranslation {
                 Button {
                     onRetryTranslation()
                 } label: {
@@ -171,16 +147,52 @@ struct CaptionSegmentRow: View {
         }
     }
 
+    @ViewBuilder
+    private var translationContent: some View {
+        if let translated = segment.displayTranslatedText {
+            if showsPolishedHighlight, segment.polishedText != nil {
+                polishedCard(translated)
+            } else {
+                Text(translated)
+                    .font(.subheadline)
+                    .foregroundStyle(segment.polishedText == nil ? .secondary : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textRenderer(BlurTextRenderer(progress: translatedProgress))
+                    .offset(y: CGFloat(max(0, 1 - translatedProgress)) * 8)
+                    .captionAccentLine(accentLineColor)
+            }
+        } else if showTranslationFailure {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.circle.fill")
+                Text("译文未生成")
+                Button {
+                    onRetryTranslation?()
+                } label: {
+                    Text("重试")
+                        .fontWeight(.medium)
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .captionAccentLine(accentLineColor)
+        }
+    }
+
     /// AI 润色内容卡片：彩色渐变描边 + 柔和彩色光晕
     private func polishedCard(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             RoundedRectangle(cornerRadius: 1.5)
                 .fill(
-                    LinearGradient(
-                        colors: [.cyan, .blue, .purple, .pink],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
+                    speaker?.gender == .female
+                        ? AnyShapeStyle(accentLineColor)
+                        : AnyShapeStyle(LinearGradient(
+                            colors: [.cyan, .blue, .purple, .pink],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ))
                 )
                 .frame(width: 3)
                 .padding(.top, 2)

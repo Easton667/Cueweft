@@ -21,19 +21,13 @@ struct LiveCaptionsView: View {
     @State var tailSettled = true
     /// 逐字吐字任务
     @State var revealTask: Task<Void, Never>?
-    /// 用户滑离底部后保持固定，默认不再自动拉回
-    @State var autoScrollLocked = false
-    /// 可选的自动回到实时倒计时（0 表示一直固定）
-    @State var autoScrollUnlockTask: Task<Void, Never>?
+    @State var scrollLock: CaptionScrollLock = .off
+    @State var isTranscriptUserScrolling = false
+    @State var isScrollLockHandleVisible = false
+    @State var scrollLockHideTask: Task<Void, Never>?
+    @State var lockTimeAdjustment: ScrollLockAdjustment?
+    @GestureState var isLockHandlePressed = false
     @AppStorage("autoScrollResumeSeconds") var autoScrollResumeSeconds: Double = 0
-    /// 调整时间时显示的气泡
-    @State var showLockTimePopup = false
-    /// 拖动条纹图标设定时间的起始值
-    @State var lockTimeDragStart: Double?
-    /// 按住定时条纹时放大反馈
-    @State var isLockTimeExpanded = false
-    /// 按住定时条纹的起始时刻，用于区分单点与拖动
-    @State var lockTimePressStartedAt: Date?
     /// 系统共享面板正在唤起：给出即时反馈并避免重复点击排队
     @State var isSystemPanelRequesting = false
     @State var systemPanelRequestTask: Task<Void, Never>?
@@ -46,27 +40,7 @@ struct LiveCaptionsView: View {
             // iPad 窗口化 / 台前调度下的窗口控制按钮会占用左上角，
             // 用系统给的容器圆角内边距把顶栏内容整体右移避让
             let windowControlsInset = proxy.containerCornerInsets.topLeading.width
-            Group {
-                if isLandscape {
-                    // 横屏单栏铺满：实时文字本来就在列表底部更新，
-                    // 不再单独分栏；系统 Tab 栏在左下，悬浮按钮让到右下
-                    transcriptColumn(isLandscape: true, windowControlsInset: windowControlsInset)
-                        .safeAreaPadding(.bottom, 76)
-                        .overlay(alignment: .bottomTrailing) {
-                            floatingControls
-                                .padding(.trailing, 16)
-                                .padding(.bottom, 12)
-                        }
-                } else {
-                    transcriptColumn(isLandscape: false, windowControlsInset: windowControlsInset)
-                        .safeAreaPadding(.bottom, 96)
-                        .overlay(alignment: .bottomTrailing) {
-                            floatingControls
-                                .padding(.trailing, 20)
-                                .padding(.bottom, 16)
-                        }
-                }
-            }
+            transcriptColumn(isLandscape: isLandscape, windowControlsInset: windowControlsInset)
             .frame(maxWidth: isLandscape ? .infinity : 900, maxHeight: .infinity)
             .background(Color(.systemBackground).ignoresSafeArea())
             .onAppear {
@@ -91,6 +65,7 @@ struct LiveCaptionsView: View {
             .onDisappear {
                 revealTask?.cancel()
                 revealTask = nil
+                resetScrollLockPresentation()
             }
             .sheet(item: $wordLookupRequest) { request in
                 WordLookupCard(request: request)
@@ -101,11 +76,17 @@ struct LiveCaptionsView: View {
         }
     }
 
-    /// 字幕栏：使用 iOS 26 的 safeAreaBar 承载顶栏，系统会把滚动边缘效果延伸到顶栏区域
+    /// 顶栏和底部控制区都使用系统安全区栏，让滚动边缘效果覆盖按钮所在区域。
     private func transcriptColumn(isLandscape: Bool, windowControlsInset: CGFloat) -> some View {
         segmentList(isLandscape: isLandscape)
             .safeAreaBar(edge: .top, spacing: 0) {
                 header(isLandscape: isLandscape, windowControlsInset: windowControlsInset)
+            }
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                floatingControls
+                    .padding(.trailing, isLandscape ? 16 : 20)
+                    .padding(.bottom, isLandscape ? 12 : 16)
+                    .frame(maxWidth: .infinity, minHeight: isLandscape ? 76 : 96, alignment: .bottomTrailing)
             }
     }
 }

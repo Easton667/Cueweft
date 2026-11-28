@@ -5,16 +5,19 @@ import UIKit
 
 extension LiveCaptionsView {
 
-    /// 实时字幕沿用完整宽度，说话人标签在气泡内分边显示
-    private var liveBubble: some View {
+    /// 实时字幕与已确认的字幕共用卡片和说话人样式。
+    private func liveBubble(after previousSpeaker: CaptionSpeaker?, hasPrevious: Bool) -> some View {
         let hasCaption = !revealedText.isEmpty || !viewModel.liveDisplayText.isEmpty
-        let speakerLabel = hasCaption && settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeakerLabel : nil
+        let speaker = hasCaption && settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeaker : nil
+        let showsTranslation = settings.realtimeTranslationEnabled
+        let lineColor = CaptionSpeakerStyle.lineColor(for: speaker)
         return VStack(alignment: .leading, spacing: 6) {
             if !revealedText.isEmpty {
                 liveRevealText
                     .font(.body)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .captionAccentLine(lineColor, isVisible: !showsTranslation)
             } else if viewModel.liveDisplayText.isEmpty {
                 Text(viewModel.livePlaceholderText)
                     .font(.body)
@@ -22,25 +25,20 @@ extension LiveCaptionsView {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if hasCaption, settings.realtimeTranslationEnabled,
+            if hasCaption, showsTranslation,
                !viewModel.isRecognitionPaused,
                viewModel.state == .listening {
-                HStack(alignment: .top, spacing: 8) {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(Color.accentColor)
-                        .frame(width: 3)
-                        .padding(.top, 2)
-                    Text(viewModel.pendingText.isEmpty ? "断句后生成译文" : "AI 整理分段中…")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+                Text(viewModel.pendingText.isEmpty ? "断句后生成译文" : "AI 整理分段中…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .captionAccentLine(lineColor)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .captionBubbleStyle(speakerLabel: speakerLabel)
-        .padding(.horizontal, 12)
+        .captionBubbleStyle()
+        .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: hasPrevious)
     }
 
     /// 实时文字：末尾几个字符用透明度渐变淡入，其余保持正常清晰
@@ -123,55 +121,44 @@ extension LiveCaptionsView {
     func segmentList(isLandscape: Bool) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(viewModel.segments) { segment in
-                        CaptionSegmentRow(
-                            segment: segment,
-                            showTranslationFailure: settings.realtimeTranslationEnabled
-                                && viewModel.failedTranslationIDs.contains(segment.id),
-                            onRetryTranslation: { viewModel.retryTranslation(for: segment) },
-                            onPolishRequest: { polish(segment) },
-                            onReveal: { viewModel.markSegmentAnimated(segment.id) },
-                            onWordTap: { word, sentence in
-                                wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
-                            },
-                            speakerLabel: settings.speakerDiarizationExperiment
-                                ? speakerDiarization.label(for: segment.startTime)
-                                : nil
-                        )
-                        .id(segment.id)
-                        // 只做淡入：卡片位置由列表展开和滚动弹簧带动，
-                        // 不再从上一张卡片底部缩放“弹出来”
-                        .transition(
-                            .asymmetric(
-                                insertion: .opacity,
-                                removal: .opacity
-                            )
-                        )
+                let segments = viewModel.segments
+                let showsLiveBubble = !viewModel.liveDisplayText.isEmpty
+                    || viewModel.state == .listening
+                    || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast)
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
+                        let previousSpeaker = index > 0 ? transcriptSpeaker(for: segments[index - 1]) : nil
+                        committedCaptionRow(segment, after: previousSpeaker, hasPrevious: index > 0)
                     }
 
-                    if !viewModel.liveDisplayText.isEmpty
-                        || viewModel.state == .listening
-                        || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast) {
-                        liveBubble
+                    if showsLiveBubble {
+                        liveBubble(
+                            after: segments.last.flatMap { transcriptSpeaker(for: $0) },
+                            hasPrevious: !segments.isEmpty
+                        )
                     }
 
                     Color.clear
-                        .frame(height: 1)
+                        .frame(height: segments.isEmpty && !showsLiveBubble ? 1 : 11)
                         .id(bottomAnchorID)
                 }
                 .padding(.vertical, 12)
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .onScrollPhaseChange { _, phase in
+                updateScrollLockVisibility(for: phase)
+            }
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 max(0, geometry.contentSize.height - geometry.visibleRect.maxY)
-            } action: { _, distanceToBottom in
-                guard autoScrollLocked, distanceToBottom < 16 else { return }
-                autoScrollUnlockTask?.cancel()
-                autoScrollLocked = false
+            } action: { oldDistance, distance in
+                unlockWhenUserReachesBottom(from: oldDistance, to: distance)
             }
             .onAppear {
-                scrollToBottom(proxy, animated: false, force: true)
+                if viewModel.state != .listening { resetScrollLock() }
+                scrollToBottom(proxy, animated: false)
+            }
+            .task(id: scrollLock) {
+                await finishScrollLockAtDeadline(proxy)
             }
             // 系统锚点在横屏/文字高频增长时不可靠，改为显式跟随：
             // 实时文字每吐一个字、新字幕落库时都平滑贴底
@@ -191,6 +178,9 @@ extension LiveCaptionsView {
                     animation: .spring(response: 0.48, dampingFraction: 0.84)
                 )
             }
+            .onChange(of: viewModel.sessionID) { _, _ in
+                resetScrollLock()
+            }
             .onChange(of: viewModel.state) { _, state in
                 if state == .listening {
                     scrollToBottom(
@@ -199,23 +189,52 @@ extension LiveCaptionsView {
                         animation: .spring(response: 0.42, dampingFraction: 0.86)
                     )
                 } else {
-                    autoScrollUnlockTask?.cancel()
-                    autoScrollLocked = false
+                    resetScrollLock()
                 }
             }
-            // 直接作用在 ScrollView 上，确保 iOS 26 的 soft 顶部边缘效果生效
-            .softTopEdgeEffect()
+            // 让上下两条安全区栏共用系统的柔和滚动边缘。
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .overlay(alignment: .trailing) {
-                ZStack(alignment: .trailing) {
-                    if viewModel.state == .listening {
-                        autoScrollLockControl(proxy)
-                            .padding(.bottom, isLandscape ? 96 : 120)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
+                if viewModel.state == .listening {
+                    autoScrollLockControl(proxy)
+                        .padding(.trailing, 4)
+                        .padding(.bottom, isLandscape ? 96 : 120)
                 }
-                .animation(.spring(response: 0.3, dampingFraction: 0.82), value: autoScrollLocked)
             }
         }
+    }
+
+    private func transcriptSpeaker(for segment: CaptionSegment) -> CaptionSpeaker? {
+        guard settings.speakerDiarizationExperiment else { return nil }
+        return segment.speaker ?? speakerDiarization.speaker(for: segment.startTime)
+    }
+
+    private func inferredName(for speaker: CaptionSpeaker?) -> String? {
+        guard settings.speakerNameRecognitionEnabled, let speaker else { return nil }
+        return viewModel.speakerNames[speaker.number]
+    }
+
+    private func committedCaptionRow(
+        _ segment: CaptionSegment,
+        after previousSpeaker: CaptionSpeaker?,
+        hasPrevious: Bool
+    ) -> some View {
+        let speaker = transcriptSpeaker(for: segment)
+        return CaptionSegmentRow(
+            segment: segment,
+            showsTranslation: settings.realtimeTranslationEnabled,
+            showTranslationFailure: viewModel.failedTranslationIDs.contains(segment.id),
+            onRetryTranslation: { viewModel.retryTranslation(for: segment) },
+            onPolishRequest: { polish(segment) },
+            onReveal: { viewModel.markSegmentAnimated(segment.id) },
+            onWordTap: { word, sentence in
+                wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
+            },
+            speaker: speaker
+        )
+        .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: hasPrevious)
+        .id(segment.id)
+        .transition(.opacity)
     }
 
     func scrollToBottom(
@@ -224,11 +243,11 @@ extension LiveCaptionsView {
         force: Bool = false,
         animation: Animation = .spring(response: 0.42, dampingFraction: 0.86)
     ) {
-        guard force || !autoScrollLocked else { return }
+        guard force || canFollowLatestCaption else { return }
         Task { @MainActor in
             // 等这一轮文字布局完成再滚，否则会滚到增长前的位置
             await Task.yield()
-            guard force || !autoScrollLocked else { return }
+            guard force || canFollowLatestCaption else { return }
             if animated {
                 withAnimation(animation) {
                     proxy.scrollTo(bottomAnchorID, anchor: .bottom)

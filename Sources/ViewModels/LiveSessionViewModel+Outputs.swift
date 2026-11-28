@@ -167,12 +167,27 @@ extension LiveSessionViewModel {
         updateVisuals(original: text, translated: nil)
     }
 
+    func setRealtimeTranslationEnabled(_ enabled: Bool) {
+        guard settings.realtimeTranslationEnabled != enabled else { return }
+        settings.realtimeTranslationEnabled = enabled
+        settings.objectWillChange.send()
+
+        guard isLiveActivityActive || isPictureInPictureActive else { return }
+        let preview = liveDisplayText
+        if !preview.isEmpty {
+            updateVisuals(original: preview, translated: nil)
+        } else if let latest = segments.last {
+            updateVisuals(original: latest.originalText, translated: latest.displayTranslatedText)
+        }
+    }
+
     func updateVisuals(original: String, translated: String?) {
+        let visibleTranslation = settings.realtimeTranslationEnabled ? translated : nil
         if isLiveActivityActive {
-            liveActivity.update(originalText: original, translatedText: translated)
+            liveActivity.update(originalText: original, translatedText: visibleTranslation)
         }
         if isPictureInPictureActive {
-            pipController.update(original: original, translated: translated)
+            pipController.update(original: original, translated: visibleTranslation)
         }
     }
 
@@ -185,7 +200,8 @@ extension LiveSessionViewModel {
             sourceLanguageIdentifier: sourceIdentifier,
             targetLanguageIdentifier: targetIdentifier,
             segments: segments,
-            locationName: sessionLocationName
+            locationName: sessionLocationName,
+            speakerNames: settings.speakerNameRecognitionEnabled && !speakerNames.isEmpty ? speakerNames : nil
         )
         transcriptStore.save(snapshot)
         guard settings.recordTitleStyle == .aiTitle, aiService.isAvailable else { return }

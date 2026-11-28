@@ -7,25 +7,10 @@ import SwiftUI
 struct SpeakerSpan: Identifiable {
     let id = UUID()
     let speakerID: String
-    /// 该时间片首次入库时冻结的显示标签，后续性别变化不回改历史字幕
-    var label: String = ""
+    /// 时间片保存当时的说话人编号和声别。
+    var speaker: CaptionSpeaker? = nil
     let start: TimeInterval
     let end: TimeInterval
-}
-
-/// 基于基频的粗略性别判断（仅用于字幕参考）
-enum SpeakerGender: Equatable {
-    case male
-    case female
-    case unknown
-
-    var title: String {
-        switch self {
-        case .male: return "男声"
-        case .female: return "女声"
-        case .unknown: return ""
-        }
-    }
 }
 
 /// 一个说话人的累计信息：固定显示序号、基频样本与性别估计
@@ -34,10 +19,9 @@ private struct SpeakerProfile {
     var pitchSamples: [Double] = []
     var gender: SpeakerGender = .unknown
 
-    var displayLabel: String {
-        let base = "说话人 \(index)"
-        return gender == .unknown ? base : "\(base) · \(gender.title)"
-    }
+    var captionSpeaker: CaptionSpeaker { CaptionSpeaker(number: index, gender: gender) }
+
+    var displayLabel: String { captionSpeaker.describedName(captionSpeaker.fallbackName) }
 }
 
 /// 实验性本地说话人分离：FluidAudio（Core ML / ANE）流式分析，给字幕提供说话人参考标签。
@@ -48,7 +32,7 @@ final class SpeakerDiarizationService: ObservableObject {
     @Published private(set) var speakerCount = 0
     @Published private(set) var lastChunkSeconds: Double = 0
     @Published private(set) var realtimeFactor: Double = 0
-    @Published private(set) var currentSpeakerLabel: String?
+    @Published private(set) var currentSpeaker: CaptionSpeaker?
     @Published private(set) var speakerSummaryText = "—"
     @Published private(set) var thermalStateText = "正常"
     /// 模型昵称（设置页展示）
@@ -57,6 +41,8 @@ final class SpeakerDiarizationService: ObservableObject {
     @Published private(set) var modelSizeText = "未下载"
     /// 是否正在下载模型
     @Published private(set) var isPreparingModel = false
+
+    var onSpansUpdated: (() -> Void)?
 
     private var engine: SpeakerDiarizationEngine?
     private var spans: [SpeakerSpan] = []
@@ -166,26 +152,25 @@ final class SpeakerDiarizationService: ObservableObject {
         nextSpeakerIndex = 1
         speakerSummaryText = "—"
         speakerCount = 0
-        currentSpeakerLabel = nil
+        currentSpeaker = nil
         lastChunkSeconds = 0
         realtimeFactor = 0
     }
 
-    /// 按会话内时间查找说话人标签；优先使用最近窗口的结果，时间片缺失时只回退很近的片段。
-    func label(for time: TimeInterval) -> String? {
+    /// 姓名分析只使用实际覆盖该时刻的说话人时间片。
+    func speaker(for time: TimeInterval, allowsNearbyMatch: Bool = true) -> CaptionSpeaker? {
         guard isReady else { return nil }
         let match: SpeakerSpan?
         if let exact = spans.last(where: { time >= $0.start && time <= $0.end }) {
             match = exact
-        } else if let nearest = spans.min(by: {
+        } else if allowsNearbyMatch, let nearest = spans.min(by: {
             Self.distance(from: time, to: $0) < Self.distance(from: time, to: $1)
         }), Self.distance(from: time, to: nearest) <= 1.5 {
             match = nearest
         } else {
             match = nil
         }
-        guard let match else { return nil }
-        return match.label
+        return match?.speaker
     }
 
     /// 时间点到时间片的距离；落在片内为 0
@@ -269,7 +254,7 @@ final class SpeakerDiarizationService: ObservableObject {
         labeledSpans.reserveCapacity(update.spans.count)
         for span in update.spans {
             var labeled = span
-            labeled.label = profiles[span.speakerID]?.displayLabel ?? "说话人 ?"
+            labeled.speaker = profiles[span.speakerID]?.captionSpeaker
             labeledSpans.append(labeled)
         }
 
@@ -282,12 +267,13 @@ final class SpeakerDiarizationService: ObservableObject {
         lastChunkSeconds = update.processingSeconds
         realtimeFactor = update.realtimeFactor
         if let latestSpan = labeledSpans.max(by: { $0.end < $1.end }) {
-            currentSpeakerLabel = latestSpan.label
+            currentSpeaker = latestSpan.speaker
         }
         speakerSummaryText = profiles.values
             .sorted { $0.index < $1.index }
             .map(\.displayLabel)
             .joined(separator: "、")
+        onSpansUpdated?()
     }
 
     /// 基频中位数低于 165 Hz 判为男声，否则女声；样本不足时先不标注

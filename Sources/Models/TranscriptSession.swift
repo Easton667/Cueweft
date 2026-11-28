@@ -12,6 +12,7 @@ struct TranscriptSession: Identifiable, Codable, Hashable {
     var summary: String?
     /// 录制地点名（定位成功时写入，用于「位置」标题）
     var locationName: String?
+    var speakerNames: [Int: String]?
 
     init(
         id: UUID = UUID(),
@@ -21,7 +22,8 @@ struct TranscriptSession: Identifiable, Codable, Hashable {
         targetLanguageIdentifier: String,
         segments: [CaptionSegment],
         summary: String? = nil,
-        locationName: String? = nil
+        locationName: String? = nil,
+        speakerNames: [Int: String]? = nil
     ) {
         self.id = id
         self.startedAt = startedAt
@@ -31,6 +33,7 @@ struct TranscriptSession: Identifiable, Codable, Hashable {
         self.segments = segments
         self.summary = summary
         self.locationName = locationName
+        self.speakerNames = speakerNames
     }
 
     /// 导出的纯文本内容（用于分享 / 拷贝）

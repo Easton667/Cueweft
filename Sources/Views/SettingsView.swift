@@ -51,18 +51,35 @@ struct SettingsView: View {
                     Text(mode.displayName).tag(mode.rawValue)
                 }
             }
+            Toggle("实时翻译", isOn: Binding(
+                get: { settings.realtimeTranslationEnabled },
+                set: { viewModel.setRealtimeTranslationEnabled($0) }
+            ))
             Toggle("识别时保持屏幕常亮", isOn: Binding(
                 get: { settings.keepScreenOnWhileRecognizing },
                 set: { settings.keepScreenOnWhileRecognizing = $0 }
             ))
             Toggle("标注说话人（实验）", isOn: speakerExperimentBinding)
+            Toggle("AI 识别说话人姓名", isOn: Binding(
+                get: { settings.speakerNameRecognitionEnabled },
+                set: { viewModel.setSpeakerNameRecognitionEnabled($0) }
+            ))
+            .disabled(!settings.speakerDiarizationExperiment)
             if settings.speakerDiarizationExperiment {
                 speakerDetails
             }
         } header: {
             Text("实时字幕")
         } footer: {
-            Text("语音识别在设备端运行。")
+            if settings.speakerDiarizationExperiment, settings.speakerNameRecognitionEnabled {
+                if aiService.isAvailable {
+                    Text("AI 根据自报姓名、称呼和回应推断姓名。使用自定义 AI API 时会发送近期字幕原文，识别出的姓名随会话保存在本机。")
+                } else {
+                    Text("识别说话人姓名需要可用的 AI 引擎。")
+                }
+            } else {
+                Text("语音识别在设备端运行。")
+            }
         }
     }
 
@@ -97,8 +114,12 @@ struct SettingsView: View {
             get: { settings.speakerDiarizationExperiment },
             set: { enabled in
                 settings.speakerDiarizationExperiment = enabled
-                guard enabled else { return }
-                Task { await speakerDiarization.prepareModel() }
+                settings.objectWillChange.send()
+                if enabled {
+                    Task { await speakerDiarization.prepareModel() }
+                } else {
+                    viewModel.cancelSpeakerNameAnalysis()
+                }
             }
         )
     }

@@ -78,6 +78,8 @@ final class LiveSessionViewModel: ObservableObject {
     let pipController = CaptionPictureInPictureController()
     /// 实验性说话人分离（设置中开启后生效）
     let speakerDiarization = SpeakerDiarizationService()
+    @Published var speakerNames: [Int: String] = [:]
+    var speakerNameAnalysis = SpeakerNameAnalysisState()
 
     // MARK: - 会话上下文
 
@@ -169,6 +171,9 @@ final class LiveSessionViewModel: ObservableObject {
 
 
     private func wireCallbacks() {
+        speakerDiarization.onSpansUpdated = { [weak self] in
+            self?.updateCaptionSpeakers()
+        }
         speechRecognizer.onPartialUpdate = { [weak self] text in
             guard let self, !self.isRecognitionPaused else { return }
             self.publishPartialText(text)
@@ -279,6 +284,7 @@ final class LiveSessionViewModel: ObservableObject {
         teardownOutputs()
         state = .ended
         archiveCurrentSession()
+        finishSpeakerNameAnalysis()
     }
 
     func dismissError() {
@@ -286,6 +292,7 @@ final class LiveSessionViewModel: ObservableObject {
     }
 
     func resetForNewRecording() {
+        resetSpeakerNameAnalysis()
         speakerDiarization.stop()
         isRecognitionPaused = false
         resetExternalRecognitionRetry()

@@ -4,6 +4,7 @@ import Translation
 
 extension LiveSessionViewModel {
     func clearSegments() {
+        resetSpeakerNameAnalysis()
         resetPendingBuffer()
         segments = []
         failedTranslationIDs.removeAll()
@@ -89,7 +90,10 @@ extension LiveSessionViewModel {
     private func appendCommittedSegment(_ text: String, startTime: TimeInterval) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let segment = CaptionSegment(originalText: trimmed, startTime: startTime)
+        let speaker = settings.speakerDiarizationExperiment
+            ? speakerDiarization.speaker(for: startTime, allowsNearbyMatch: false)
+            : nil
+        let segment = CaptionSegment(originalText: trimmed, startTime: startTime, speaker: speaker)
         // 新卡片从下方浮入，避免落库瞬间整段文字“闪现”到列表上方
         withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
             segments.append(segment)
@@ -100,6 +104,7 @@ extension LiveSessionViewModel {
         }
         updateVisuals(original: trimmed, translated: nil)
         requestTranslation(for: segment)
+        scheduleSpeakerNameAnalysis()
     }
 
     // MARK: - AI 分段

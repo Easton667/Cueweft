@@ -42,6 +42,14 @@ final class AppleIntelligenceProvider: TextAIProviding {
         return response.content
     }
 
+    func analyzeSpeakerNames(_ context: String) async throws -> String? {
+        let session = LanguageModelSession(
+            instructions: Instructions { AISpeakerNameAnalysis.instructions }
+        )
+        let response = try await session.respond(to: context, options: GenerationOptions(temperature: 0.1))
+        return response.content
+    }
+
     func explainWord(_ word: String, sentence: String, outputLanguage: String) async throws -> String? {
         let response = try await explainSessionValue().respond(
             to: """
@@ -144,6 +152,7 @@ final class AppleIntelligenceProvider: TextAIProviding {
     func summarize(_ text: String) async throws -> String? { nil }
     func polish(_ text: String, targetLanguage: String) async throws -> String? { nil }
     func segment(_ text: String, context: String?) async throws -> String? { nil }
+    func analyzeSpeakerNames(_ context: String) async throws -> String? { nil }
     func explainWord(_ word: String, sentence: String, outputLanguage: String) async throws -> String? { nil }
 }
 #endif

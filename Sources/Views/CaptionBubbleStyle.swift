@@ -1,31 +1,56 @@
 import SwiftUI
 import UIKit
 
-/// 字幕气泡统一背景：secondary 圆角底 + 细描边，实时字幕与历史记录共用
-struct CaptionBubbleBackground: View {
-    let speakerLabel: String?
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let tint = speakerLabel.map { SpeakerPalette.tint(for: $0).opacity(0.16) } ?? .clear
-        shape
-            .fill(Color(.secondarySystemBackground))
-            .overlay(shape.fill(tint))
-            .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8))
-    }
-}
-
 extension View {
-    /// 气泡保持满宽，标签沿上边线分边摆放，不占正文布局空间。
-    func captionBubbleStyle(speakerLabel: String?) -> some View {
-        let badgeAlignment: Alignment = SpeakerPalette.isRightAligned(label: speakerLabel) ? .topTrailing : .topLeading
-        return background(CaptionBubbleBackground(speakerLabel: speakerLabel))
-            .overlay(alignment: badgeAlignment) {
-                if let speakerLabel, SpeakerPalette.index(from: speakerLabel) != nil {
-                    SpeakerEdgeBadge(label: speakerLabel)
-                        .padding(.horizontal, 13)
-                        .alignmentGuide(.top) { $0[VerticalAlignment.center] }
+    /// 实时字幕和历史记录使用相同的气泡底色与描边。
+    func captionBubbleStyle() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return background {
+            shape.fill(Color(.secondarySystemBackground))
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8))
+        }
+    }
+
+    /// 相邻字幕沿用同一说话人时只留基础间距，换人后才显示名称。
+    func captionRow(
+        speaker: CaptionSpeaker?,
+        name: String?,
+        after previousSpeaker: CaptionSpeaker?,
+        hasPrevious: Bool
+    ) -> some View {
+        let isContinuation = speaker != nil && speaker?.number == previousSpeaker?.number
+        let gap: CGFloat
+        if isContinuation {
+            gap = 5
+        } else {
+            gap = speaker == nil ? 10 : 16
+        }
+
+        return VStack(alignment: .leading, spacing: 5) {
+            if !isContinuation, let speaker {
+                let displayName = name ?? speaker.fallbackName
+                Text(displayName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(speaker.describedName(displayName)))
+            }
+            self
+        }
+        .padding(.top, hasPrevious ? gap : 0)
+        .padding(.horizontal, 12)
+    }
+
+    /// 用内容高度绘制竖线，避免竖线改变字幕的行高。
+    func captionAccentLine(_ color: Color, isVisible: Bool = true) -> some View {
+        padding(.leading, isVisible ? 11 : 0)
+            .overlay(alignment: .leading) {
+                if isVisible {
+                    Capsule()
+                        .fill(color)
+                        .frame(width: 3)
+                        .padding(.vertical, 2)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
     }

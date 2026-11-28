@@ -39,6 +39,10 @@ final class OpenAICompatibleProvider: TextAIProviding {
         )
     }
 
+    func analyzeSpeakerNames(_ context: String) async throws -> String? {
+        try await chat(system: AISpeakerNameAnalysis.instructions, user: context, temperature: 0.1)
+    }
+
     func explainWord(_ word: String, sentence: String, outputLanguage: String) async throws -> String? {
         let system = """
         你是词典与翻译助手。用户会给出一个单词或短语，以及它所在的句子。

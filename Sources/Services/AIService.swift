@@ -97,6 +97,12 @@ final class AIService: ObservableObject {
         }
     }
 
+    func analyzeSpeakerNames(in lines: [AISpeakerNameLine]) async -> [Int: String] {
+        guard isAvailable, let context = AISpeakerNameAnalysis.message(for: lines),
+              let result = await run({ try await $0.analyzeSpeakerNames(context) }) else { return [:] }
+        return AISpeakerNameAnalysis.names(from: result, using: lines)
+    }
+
     // MARK: - 私有
 
     private var resolvedMode: AIProviderMode {
