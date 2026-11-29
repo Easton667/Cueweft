@@ -15,12 +15,8 @@ struct LiveCaptionsView: View {
     let broadcastExtensionID = "com.example.sublingo.broadcast"
     let bottomAnchorID = "transcript-bottom"
 
-    /// 已经逐字吐出的实时文本
-    @State var revealedText = ""
-    /// 末尾字符是否已结束渐显（没有新字后恢复完全清晰）
-    @State var tailSettled = true
-    /// 逐字吐字任务
-    @State var revealTask: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State var captionReveal = LiveCaptionReveal()
     @State var scrollLock: CaptionScrollLock = .off
     @State var isTranscriptUserScrolling = false
     @State var isScrollLockHandleVisible = false
@@ -44,14 +40,24 @@ struct LiveCaptionsView: View {
             .frame(maxWidth: isLandscape ? .infinity : 900, maxHeight: .infinity)
             .background(Color(.systemBackground).ignoresSafeArea())
             .onAppear {
-                // 重新进入页面直接对齐当前文本，避免重放逐字动画
-                revealedText = viewModel.liveDisplayText
-                tailSettled = true
-                revealTask?.cancel()
-                revealTask = nil
+                captionReveal.showImmediately(viewModel.liveDisplayText)
             }
-            .onChange(of: viewModel.liveDisplayText) { _, _ in
-                syncRevealedText()
+            .onChange(of: viewModel.liveDisplayText) { _, value in
+                if reduceMotion {
+                    captionReveal.showImmediately(value)
+                } else {
+                    captionReveal.update(value, at: ContinuousClock().now)
+                }
+            }
+            .onChange(of: reduceMotion) { _, enabled in
+                if enabled { captionReveal.finish() }
+            }
+            .task(id: captionReveal.deadline) {
+                guard let deadline = captionReveal.deadline else { return }
+                let remaining = ContinuousClock().now.duration(to: deadline)
+                if remaining > .zero { try? await Task.sleep(for: remaining) }
+                guard !Task.isCancelled, captionReveal.deadline == deadline else { return }
+                captionReveal.finish()
             }
             .onChange(of: settings.keepScreenOnWhileRecognizing) { _, _ in
                 viewModel.refreshIdleTimer()
@@ -63,8 +69,7 @@ struct LiveCaptionsView: View {
                 viewModel.refreshPictureInPicture()
             }
             .onDisappear {
-                revealTask?.cancel()
-                revealTask = nil
+                captionReveal.finish()
                 resetScrollLockPresentation()
             }
             .sheet(item: $wordLookupRequest) { request in

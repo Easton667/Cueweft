@@ -6,18 +6,27 @@ import UIKit
 extension LiveCaptionsView {
 
     /// 实时字幕与已确认的字幕共用卡片和说话人样式。
-    private func liveBubble(after previousSpeaker: CaptionSpeaker?, hasPrevious: Bool) -> some View {
-        let hasCaption = !revealedText.isEmpty || !viewModel.liveDisplayText.isEmpty
+    private func liveBubble(
+        after previousSpeaker: CaptionSpeaker?,
+        hasPrevious: Bool,
+        onTextHeightChange: @escaping () -> Void
+    ) -> some View {
+        let hasCaption = !captionReveal.text.isEmpty
         let speaker = hasCaption && settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeaker : nil
         let showsTranslation = settings.realtimeTranslationEnabled
         let lineColor = CaptionSpeakerStyle.lineColor(for: speaker)
         return VStack(alignment: .leading, spacing: 6) {
-            if !revealedText.isEmpty {
-                liveRevealText
+            if hasCaption {
+                LiveCaptionText(reveal: captionReveal)
                     .font(.body)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .captionAccentLine(lineColor, isVisible: !showsTranslation)
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        geometry.size.height
+                    } action: { _ in
+                        onTextHeightChange()
+                    }
             } else if viewModel.liveDisplayText.isEmpty {
                 Text(viewModel.livePlaceholderText)
                     .font(.body)
@@ -41,81 +50,6 @@ extension LiveCaptionsView {
         .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: hasPrevious)
     }
 
-    /// 实时文字：末尾几个字符用透明度渐变淡入，其余保持正常清晰
-    private var liveRevealText: Text {
-        let characters = Array(revealedText)
-        guard !characters.isEmpty else { return Text("") }
-
-        let fadeCount = tailSettled ? 0 : 3
-        let fadeStart = max(0, characters.count - fadeCount)
-        var attributed = AttributedString()
-        if fadeStart > 0 {
-            var piece = AttributedString(String(characters[0..<fadeStart]))
-            piece.foregroundColor = Color.primary
-            attributed.append(piece)
-        }
-        for index in fadeStart..<characters.count {
-            let step = Double(index - fadeStart + 1) / Double(max(1, characters.count - fadeStart))
-            var piece = AttributedString(String(characters[index]))
-            piece.foregroundColor = Color.primary.opacity(0.35 + 0.65 * step)
-            attributed.append(piece)
-        }
-        return Text(attributed)
-    }
-
-    // MARK: 逐字吐字
-
-    /// 识别文本变化时同步：识别结果被修正则直接对齐，否则启动逐字吐字
-    func syncRevealedText() {
-        let target = viewModel.liveDisplayText
-        guard !target.isEmpty else {
-            revealTask?.cancel()
-            revealTask = nil
-            revealedText = ""
-            tailSettled = true
-            return
-        }
-        guard target.hasPrefix(revealedText) else {
-            revealedText = target
-            tailSettled = true
-            return
-        }
-        startRevealPumpIfNeeded()
-    }
-
-    /// 每 60ms 吐一个字；积压较多时一次多吐几个追上识别速度
-    private func startRevealPumpIfNeeded() {
-        guard revealTask == nil else { return }
-        revealTask = Task { @MainActor in
-            while !Task.isCancelled {
-                let target = viewModel.liveDisplayText
-                guard target.hasPrefix(revealedText) else {
-                    revealedText = target
-                    tailSettled = true
-                    break
-                }
-                let backlog = target.count - revealedText.count
-                guard backlog > 0 else { break }
-                // 积压越多一次吐得越多，避免长句逐字动画追不上识别速度
-                let step = backlog > 24 ? 6 : (backlog > 12 ? 4 : (backlog > 5 ? 2 : 1))
-                let end = target.index(target.startIndex, offsetBy: revealedText.count + step)
-                revealedText = String(target[..<end])
-                tailSettled = false
-                try? await Task.sleep(nanoseconds: 35_000_000)
-            }
-            revealTask = nil
-            // 退出瞬间目标又变长时补一次，避免漏字
-            if viewModel.liveDisplayText.count > revealedText.count {
-                startRevealPumpIfNeeded()
-                return
-            }
-            // 没有新字后稍等片刻，再让末尾字符恢复完全清晰
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled, revealTask == nil else { return }
-            tailSettled = true
-        }
-    }
-
     // MARK: 分段记录
 
     func segmentList(isLandscape: Bool) -> some View {
@@ -135,7 +69,14 @@ extension LiveCaptionsView {
                         liveBubble(
                             after: segments.last.flatMap { transcriptSpeaker(for: $0) },
                             hasPrevious: !segments.isEmpty
-                        )
+                        ) {
+                            // 实时文字增至新行时才追底，渐隐渐亮的每一帧不会重开滚动动画。
+                            scrollToBottom(
+                                proxy,
+                                animated: true,
+                                animation: .spring(response: 0.34, dampingFraction: 0.9)
+                            )
+                        }
                     }
 
                     Color.clear
@@ -160,18 +101,8 @@ extension LiveCaptionsView {
             .task(id: scrollLock) {
                 await finishScrollLockAtDeadline(proxy)
             }
-            // 系统锚点在横屏/文字高频增长时不可靠，改为显式跟随：
-            // 实时文字每吐一个字、新字幕落库时都平滑贴底
-            .onChange(of: revealedText) { _, _ in
-                // 逐字增长时用柔和短弹簧，避免频繁重定向造成生硬跳动
-                scrollToBottom(
-                    proxy,
-                    animated: true,
-                    animation: .spring(response: 0.34, dampingFraction: 0.9)
-                )
-            }
             .onChange(of: viewModel.segments.count) { _, _ in
-                // 新卡片插入时给一点回弹，视觉上更自然
+                // 保留已落定字幕原有的插入滚动节奏。
                 scrollToBottom(
                     proxy,
                     animated: true,
