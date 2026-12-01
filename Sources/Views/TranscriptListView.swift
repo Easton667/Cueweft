@@ -6,6 +6,11 @@ struct TranscriptListView: View {
     @EnvironmentObject private var store: TranscriptStore
     @EnvironmentObject private var settings: SettingsStore
 
+    @State private var isSelecting = false
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var pendingDeletion: Set<UUID> = []
+    @State private var confirmsDeletion = false
+
     var body: some View {
         NavigationStack {
             Group {
@@ -16,26 +21,81 @@ struct TranscriptListView: View {
                         description: Text("完成一次实时字幕后，会话记录会显示在这里。")
                     )
                 } else {
-                    List {
+                    List(selection: isSelecting ? $selectedIDs : nil) {
                         ForEach(store.sessions) { session in
-                            NavigationLink(value: session) {
+                            if isSelecting {
                                 sessionRow(session)
+                                    .tag(session.id)
+                            } else {
+                                NavigationLink(value: session) {
+                                    sessionRow(session)
+                                }
                             }
                         }
-                        .onDelete { indexSet in
-                            let sessionsToDelete = indexSet.map { store.sessions[$0] }
-                            sessionsToDelete.forEach { store.delete($0) }
+                        .onDelete(perform: isSelecting ? nil : deleteRows)
+                    }
+                    .environment(\.editMode, .constant(isSelecting ? .active : .inactive))
+                }
+            }
+            .navigationTitle(isSelecting ? "已选 \(selectedIDs.count) 项" : "历史")
+            .navigationBarTitleDisplayMode(.inline)
+            .softTopEdgeEffect()
+            .toolbar {
+                if !store.sessions.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(isSelecting ? "取消" : "多选") {
+                            selectedIDs.removeAll()
+                            isSelecting.toggle()
                         }
                     }
                 }
+                if isSelecting {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(selectedIDs.count == store.sessions.count ? "取消全选" : "全选") {
+                            selectedIDs = selectedIDs.count == store.sessions.count ? [] : Set(store.sessions.map(\.id))
+                        }
+                    }
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        ShareLink(
+                            item: HistoryExport(sessions: store.sessions.filter { selectedIDs.contains($0.id) }),
+                            preview: SharePreview("历史记录")
+                        ) {
+                            Label("分享", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(selectedIDs.isEmpty)
+                        Spacer()
+                        Button(role: .destructive) {
+                            pendingDeletion = selectedIDs
+                            confirmsDeletion = true
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                        .disabled(selectedIDs.isEmpty)
+                    }
+                }
             }
-            .navigationTitle("历史")
-            .navigationBarTitleDisplayMode(.inline)
-            .softTopEdgeEffect()
+            .confirmationDialog("删除选中的 \(pendingDeletion.count) 条记录？", isPresented: $confirmsDeletion, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    store.sessions.filter { pendingDeletion.contains($0.id) }.forEach { store.delete($0) }
+                    selectedIDs.removeAll()
+                    isSelecting = false
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .onChange(of: store.sessions.map(\.id)) { _, ids in
+                guard isSelecting else { return }
+                selectedIDs.formIntersection(ids)
+                if ids.isEmpty { isSelecting = false }
+            }
             .navigationDestination(for: TranscriptSession.self) { session in
                 TranscriptDetailView(session: session)
             }
         }
+    }
+
+    private func deleteRows(at offsets: IndexSet) {
+        let records = offsets.map { store.sessions[$0] }
+        records.forEach { store.delete($0) }
     }
 
     private func sessionRow(_ session: TranscriptSession) -> some View {
@@ -80,6 +140,17 @@ struct TranscriptListView: View {
     }
 }
 
+/// 用户分享时才拼接所选记录的完整文本。
+private struct HistoryExport: Transferable {
+    let sessions: [TranscriptSession]
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(exporting: { (export: HistoryExport) in
+            export.sessions.map { $0.exportText() }.joined(separator: "\n\n────────\n\n")
+        })
+    }
+}
+
 /// 单次会话详情（AI 摘要 + 分段查看 + 分享导出）
 private struct TranscriptDetailView: View {
 
@@ -106,7 +177,7 @@ private struct TranscriptDetailView: View {
             let snapshot = session
             LazyVStack(spacing: 0) {
                 if let summary = snapshot.summary {
-                    summaryCard(summary)
+                    TranscriptSummaryCard(summary: summary)
                         .transition(.blurReplace)
                 }
                 ForEach(Array(snapshot.segments.enumerated()), id: \.element.id) { index, segment in
@@ -204,119 +275,5 @@ private struct TranscriptDetailView: View {
             ) else { return }
             store.updateSegment(segment.id, in: snapshot.id) { $0.polishedText = polished }
         }
-    }
-
-    /// AI 摘要卡片：去掉毛玻璃遮罩，保留彩色渐变底、四周彩色光晕与实时流光描边
-    private func summaryCard(_ summary: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [.cyan, .purple, .pink],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                Text("AI 摘要")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [.cyan, .blue, .purple, .pink],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                Spacer(minLength: 0)
-            }
-
-            Text(summary)
-                .font(.subheadline)
-                .lineSpacing(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        // 彩色氛围铺满整个摘要框：网格渐变缓慢漂移，避免角向渐变旋转出明显形状
-        .background {
-            TimelineView(.animation(minimumInterval: 0.08)) { context in
-                let time = context.date.timeIntervalSinceReferenceDate
-                let mesh = summaryMesh(time: time)
-                ZStack {
-                    // 外圈光晕：同一片网格渐变放大模糊，颜色过渡不出边缘
-                    mesh
-                        .blur(radius: 24)
-                        .opacity(0.9)
-                        .padding(-10)
-                    mesh
-                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                }
-            }
-        }
-        // 描边流光：速度回退到 6 秒一圈，线条收细
-        .overlay {
-            TimelineView(.animation(minimumInterval: 0.06)) { context in
-                let phase = context.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: 6) / 6
-                let angle = Angle.degrees(phase * 360)
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(
-                        AngularGradient(
-                            colors: [
-                                Color.cyan.opacity(0.80),
-                                Color.blue.opacity(0.40),
-                                Color.purple.opacity(0.70),
-                                Color.pink.opacity(0.80),
-                                Color.cyan.opacity(0.80),
-                            ],
-                            center: .center,
-                            startAngle: angle,
-                            endAngle: angle + .degrees(360)
-                        ),
-                        lineWidth: 1.2
-                    )
-            }
-        }
-        // 氛围光已合并进上方的网格渐变背景，避免再叠一层旋转色块
-        .shadow(color: Color.purple.opacity(0.18), radius: 16, x: 0, y: 8)
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 2)
-    }
-
-    /// 摘要卡片的彩色氛围：3×3 网格渐变的控制点按正弦缓慢漂移，
-    /// 只改变色块形状、不产生整体旋转，看起来是颜色在流动而不是有形状在转
-    private func summaryMesh(time: Double) -> MeshGradient {
-        func drift(_ phase: Double, _ amplitude: Double) -> Float {
-            Float(0.5 + sin(time * 0.28 + phase) * amplitude)
-        }
-        return MeshGradient(
-            width: 3,
-            height: 3,
-            points: [
-                SIMD2<Float>(0, 0),
-                SIMD2<Float>(drift(0, 0.10), 0),
-                SIMD2<Float>(1, 0),
-                SIMD2<Float>(0, drift(1.4, 0.10)),
-                SIMD2<Float>(drift(2.1, 0.08), drift(0.7, 0.08)),
-                SIMD2<Float>(1, drift(2.9, 0.10)),
-                SIMD2<Float>(0, 1),
-                SIMD2<Float>(drift(3.6, 0.10), 1),
-                SIMD2<Float>(1, 1),
-            ],
-            colors: [
-                Color.cyan.opacity(0.30),
-                Color.blue.opacity(0.24),
-                Color.purple.opacity(0.28),
-                Color.blue.opacity(0.24),
-                Color.pink.opacity(0.30),
-                Color.cyan.opacity(0.28),
-                Color.purple.opacity(0.28),
-                Color.pink.opacity(0.30),
-                Color.cyan.opacity(0.26),
-            ]
-        )
     }
 }

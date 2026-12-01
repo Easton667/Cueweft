@@ -18,6 +18,7 @@ struct CaptionSegmentRow: View {
     var onWordTap: ((_ word: String, _ sentence: String) -> Void)? = nil
     let speaker: CaptionSpeaker?
 
+    @State private var translationReveal: LiveCaptionReveal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -32,6 +33,7 @@ struct CaptionSegmentRow: View {
         speaker: CaptionSpeaker? = nil
     ) {
         self.segment = segment
+        _translationReveal = State(initialValue: LiveCaptionReveal(visibleText: segment.displayTranslatedText ?? ""))
         self.showsTranslation = showsTranslation
         self.isTranslationPending = isTranslationPending
         self.showTranslationFailure = showTranslationFailure
@@ -44,6 +46,7 @@ struct CaptionSegmentRow: View {
 
     var body: some View {
         bubble
+            .driveCaptionReveal($translationReveal, text: segment.displayTranslatedText ?? "", reduceMotion: reduceMotion)
     }
 
     private var accentLineColor: Color {
@@ -64,7 +67,7 @@ struct CaptionSegmentRow: View {
             .captionAccentLine(accentLineColor, isVisible: !showsTranslation)
 
             if showsTranslation {
-                translationArea
+                translationContent
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -103,27 +106,18 @@ struct CaptionSegmentRow: View {
         }
     }
 
-    private var translationArea: some View {
-        ZStack(alignment: .topLeading) {
-            translationContent
-        }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: segment.displayTranslatedText != nil)
-    }
-
     @ViewBuilder
     private var translationContent: some View {
         if let translated = segment.displayTranslatedText {
             if showsPolishedHighlight, segment.polishedText != nil {
                 polishedCard(translated)
-                    .transition(.opacity)
             } else {
-                Text(translated)
+                LiveCaptionText(text: translated, reveal: translationReveal)
                     .font(.subheadline)
                     .foregroundStyle(segment.polishedText == nil ? .secondary : .primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .captionAccentLine(accentLineColor)
-                    .transition(.opacity)
             }
         } else if isTranslationPending {
             // 为异步译文预留一行，常见的短译文出现时卡片无需再增高。
@@ -183,7 +177,7 @@ struct CaptionSegmentRow: View {
                 }
                 .font(.caption2.weight(.semibold))
 
-                Text(text)
+                LiveCaptionText(text: text, reveal: translationReveal)
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)

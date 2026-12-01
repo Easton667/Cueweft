@@ -3,31 +3,30 @@ import UIKit
 
 // MARK: - 实时字幕气泡、逐字吐字与分段列表
 
+private struct TranscriptGeometry: Equatable {
+    let contentHeight: CGFloat
+    let distanceToBottom: CGFloat
+}
+
 extension LiveCaptionsView {
 
     /// 实时字幕与已确认的字幕共用卡片和说话人样式。
     private func liveBubble(
         after previousSpeaker: CaptionSpeaker?,
-        hasPrevious: Bool,
-        onTextHeightChange: @escaping () -> Void
+        hasPrevious: Bool
     ) -> some View {
-        let hasCaption = !captionReveal.text.isEmpty
+        let hasCaption = !viewModel.liveDisplayText.isEmpty
         let speaker = hasCaption && settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeaker : nil
         let showsTranslation = settings.realtimeTranslationEnabled
         let lineColor = CaptionSpeakerStyle.lineColor(for: speaker)
         return VStack(alignment: .leading, spacing: 6) {
             if hasCaption {
-                LiveCaptionText(reveal: captionReveal)
+                LiveCaptionText(text: viewModel.liveDisplayText, reveal: captionReveal)
                     .font(.body)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .captionAccentLine(lineColor, isVisible: !showsTranslation)
-                    .onGeometryChange(for: CGFloat.self) { geometry in
-                        geometry.size.height
-                    } action: { _ in
-                        onTextHeightChange()
-                    }
-            } else if viewModel.liveDisplayText.isEmpty {
+            } else {
                 Text(viewModel.livePlaceholderText)
                     .font(.body)
                     .foregroundStyle(.secondary)
@@ -69,14 +68,7 @@ extension LiveCaptionsView {
                         liveBubble(
                             after: segments.last.flatMap { transcriptSpeaker(for: $0) },
                             hasPrevious: !segments.isEmpty
-                        ) {
-                            // 实时文字增至新行时才追底，渐隐渐亮的每一帧不会重开滚动动画。
-                            scrollToBottom(
-                                proxy,
-                                animated: true,
-                                animation: .spring(response: 0.34, dampingFraction: 0.9)
-                            )
-                        }
+                        )
                     }
 
                     Color.clear
@@ -89,37 +81,39 @@ extension LiveCaptionsView {
             .onScrollPhaseChange { _, phase in
                 updateScrollLockVisibility(for: phase)
             }
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                max(0, geometry.contentSize.height - geometry.visibleRect.maxY)
-            } action: { oldDistance, distance in
-                unlockWhenUserReachesBottom(from: oldDistance, to: distance)
+            .defaultScrollAnchor(.top, for: .alignment)
+            .onScrollGeometryChange(for: TranscriptGeometry.self) { geometry in
+                TranscriptGeometry(
+                    contentHeight: geometry.contentSize.height,
+                    distanceToBottom: geometry.contentSize.height > geometry.visibleRect.height
+                        ? max(0, geometry.contentSize.height - geometry.visibleRect.maxY) : 0
+                )
+            } action: { before, after in
+                unlockWhenUserReachesBottom(from: before.distanceToBottom, to: after.distanceToBottom)
+                guard before.contentHeight != after.contentHeight else { return }
+                automaticFollowTask?.cancel()
+                guard after.distanceToBottom > 1, canFollowLatestCaption, viewModel.state == .listening else { return }
+                automaticFollowTask = Task { @MainActor in
+                    await Task.yield()
+                    guard !Task.isCancelled, canFollowLatestCaption, viewModel.state == .listening else { return }
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { proxy.scrollTo(bottomAnchorID, anchor: .bottom) }
+                }
             }
             .onAppear {
                 if viewModel.state != .listening { resetScrollLock() }
-                scrollToBottom(proxy, animated: false)
             }
             .task(id: scrollLock) {
                 await finishScrollLockAtDeadline(proxy)
             }
-            .onChange(of: viewModel.segments.count) { _, _ in
-                // 保留已落定字幕原有的插入滚动节奏。
-                scrollToBottom(
-                    proxy,
-                    animated: true,
-                    animation: .spring(response: 0.48, dampingFraction: 0.84)
-                )
-            }
             .onChange(of: viewModel.sessionID) { _, _ in
+                automaticFollowTask?.cancel()
                 resetScrollLock()
             }
             .onChange(of: viewModel.state) { _, state in
-                if state == .listening {
-                    scrollToBottom(
-                        proxy,
-                        animated: true,
-                        animation: .spring(response: 0.42, dampingFraction: 0.86)
-                    )
-                } else {
+                if state != .listening {
+                    automaticFollowTask?.cancel()
                     resetScrollLock()
                 }
             }
