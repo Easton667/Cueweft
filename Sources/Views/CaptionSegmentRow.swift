@@ -41,20 +41,10 @@ struct CaptionSegmentRow: View {
     }
 
     var body: some View {
-        bubble
-            .driveCaptionReveal($translationReveal, text: segment.displayTranslatedText ?? "", reduceMotion: reduceMotion)
-    }
-
-    private var accentLineColor: Color {
-        CaptionSpeakerStyle.lineColor(for: speaker)
-    }
-
-    /// 气泡本体：原文保持清晰，只有译文区域负责异步过渡。
-    private var bubble: some View {
+        // 原文保持清晰，只有译文区域负责异步过渡。
         VStack(alignment: .leading, spacing: 6) {
             WordFlowText(
                 text: segment.originalText,
-                font: .body,
                 onWordTap: { word in
                     onWordTap?(word, segment.originalText)
                 }
@@ -70,6 +60,7 @@ struct CaptionSegmentRow: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .captionBubbleStyle()
+        .driveCaptionReveal($translationReveal, text: segment.displayTranslatedText ?? "", reduceMotion: reduceMotion)
         .contextMenu {
             Button {
                 UIPasteboard.general.string = segment.originalText
@@ -102,6 +93,10 @@ struct CaptionSegmentRow: View {
         }
     }
 
+    private var accentLineColor: Color {
+        CaptionSpeakerStyle.lineColor(for: speaker)
+    }
+
     @ViewBuilder
     private var translationContent: some View {
         if let translated = segment.displayTranslatedText {
@@ -110,7 +105,7 @@ struct CaptionSegmentRow: View {
             } else {
                 LiveCaptionText(text: translated, reveal: translationReveal)
                     .font(.subheadline)
-                    .foregroundStyle(segment.polishedText == nil ? .secondary : .primary)
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .captionAccentLine(accentLineColor)

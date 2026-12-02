@@ -1,11 +1,8 @@
 import Foundation
-
-#if canImport(FoundationModels)
 import FoundationModels
 
 /// 基于 iOS 26 Foundation Models 框架的实现：直接调用驱动 Apple Intelligence 的设备端大模型。
 /// 需要 Xcode 26 编译，且运行在支持 Apple Intelligence 的设备上。
-@available(iOS 26.0, *)
 @MainActor
 final class AppleIntelligenceProvider: TextAIProviding {
 
@@ -69,7 +66,7 @@ final class AppleIntelligenceProvider: TextAIProviding {
 
     // MARK: - 私有
 
-    private func summarizeSessionValue() throws -> LanguageModelSession {
+    private func summarizeSessionValue() -> LanguageModelSession {
         if let summarizeSession { return summarizeSession }
         let session = LanguageModelSession(
             instructions: Instructions {
@@ -81,7 +78,7 @@ final class AppleIntelligenceProvider: TextAIProviding {
         return session
     }
 
-    private func polishSessionValue() throws -> LanguageModelSession {
+    private func polishSessionValue() -> LanguageModelSession {
         if let polishSession { return polishSession }
         let session = LanguageModelSession(
             instructions: Instructions {
@@ -96,7 +93,7 @@ final class AppleIntelligenceProvider: TextAIProviding {
         return session
     }
 
-    private func segmentationSessionValue() throws -> LanguageModelSession {
+    private func segmentationSessionValue() -> LanguageModelSession {
         if let segmentationSession { return segmentationSession }
         let session = LanguageModelSession(
             instructions: Instructions {
@@ -108,7 +105,7 @@ final class AppleIntelligenceProvider: TextAIProviding {
         return session
     }
 
-    private func explainSessionValue() throws -> LanguageModelSession {
+    private func explainSessionValue() -> LanguageModelSession {
         if let explainSession { return explainSession }
         let session = LanguageModelSession(
             instructions: Instructions {
@@ -123,17 +120,16 @@ final class AppleIntelligenceProvider: TextAIProviding {
 }
 
 /// 苹果智能可用性检查（iOS 26+ 专用）
-@available(iOS 26.0, *)
 enum AppleIntelligenceSupport {
     static var isAvailable: Bool {
         if case .available = SystemLanguageModel.default.availability { return true }
         return false
     }
 
-    static var unavailabilityReason: String {
+    static var unavailabilityReason: String? {
         switch SystemLanguageModel.default.availability {
         case .available:
-            return ""
+            return nil
         case .unavailable(.appleIntelligenceNotEnabled):
             return "系统未开启 Apple Intelligence"
         case .unavailable(.modelNotReady):
@@ -141,38 +137,5 @@ enum AppleIntelligenceSupport {
         default:
             return "当前设备或系统版本不支持 Apple Intelligence"
         }
-    }
-}
-
-#else
-// 编译环境不含 FoundationModels（Xcode 16 或更低 SDK）时的占位实现，
-// 此时 AI 自动降级为自定义 API 或关闭。
-@MainActor
-final class AppleIntelligenceProvider: TextAIProviding {
-    func summarize(_ text: String) async throws -> String? { nil }
-    func polish(_ text: String, targetLanguage: String) async throws -> String? { nil }
-    func segment(_ text: String, context: String?) async throws -> String? { nil }
-    func analyzeSpeakerNames(_ context: String) async throws -> String? { nil }
-    func explainWord(_ word: String, sentence: String, outputLanguage: String) async throws -> String? { nil }
-}
-#endif
-
-/// 苹果智能可用性查询（跨 SDK 版本安全，未限定系统版本的代码统一从这里判断）
-enum AppleIntelligenceAvailability {
-    static var isAvailable: Bool {
-        #if canImport(FoundationModels)
-        return AppleIntelligenceSupport.isAvailable
-        #else
-        return false
-        #endif
-    }
-
-    static var unavailabilityReason: String? {
-        #if canImport(FoundationModels)
-        let reason = AppleIntelligenceSupport.unavailabilityReason
-        return reason.isEmpty ? nil : reason
-        #else
-        return "当前设备或系统版本不支持 Apple Intelligence"
-        #endif
     }
 }

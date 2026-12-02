@@ -1,4 +1,6 @@
+import CoreTransferable
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 历史会话列表
 struct TranscriptListView: View {
@@ -173,14 +175,22 @@ struct TranscriptListView: View {
     }
 }
 
-/// 用户分享时才拼接所选记录的完整文本。
+/// 用户分享时才生成 UTF-8 文本文件，供系统分享面板发送。
 private struct HistoryExport: Transferable {
     let sessions: [TranscriptSession]
 
     static var transferRepresentation: some TransferRepresentation {
-        ProxyRepresentation(exporting: { (export: HistoryExport) in
-            export.sessions.map { $0.exportText() }.joined(separator: "\n\n────────\n\n")
-        })
+        FileRepresentation(exportedContentType: .plainText) { (export: HistoryExport) in
+            let fileManager = FileManager.default
+            let directory = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+
+            let filename = export.sessions.count == 1 ? "SubLingo-会话.txt" : "SubLingo-历史记录.txt"
+            let file = directory.appendingPathComponent(filename)
+            let text = export.sessions.map { $0.exportText() }.joined(separator: "\n\n────────\n\n")
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            return SentTransferredFile(file)
+        }
     }
 }
 
@@ -239,7 +249,7 @@ private struct TranscriptDetailView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 summarizeButton
-                ShareLink(item: session.exportText()) {
+                ShareLink(item: HistoryExport(sessions: [session]), preview: SharePreview("会话记录")) {
                     Image(systemName: "square.and.arrow.up")
                 }
             }

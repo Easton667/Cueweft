@@ -28,7 +28,7 @@ final class SettingsStore: ObservableObject {
     @AppStorage("speakerDiarizationExperiment") var speakerDiarizationExperiment = false
     @AppStorage("speakerNameRecognitionEnabled") var speakerNameRecognitionEnabled = false
 
-    // AI 底层配置保留（仅用于摘要数据兼容）
+    /// 摘要、润色、查词及说话人姓名识别共用的 AI 设置
     @AppStorage("aiProviderModeRaw") private var aiProviderModeRaw = AIProviderMode.auto.rawValue
     @AppStorage("aiAPIEndpoint") var aiAPIEndpoint = ""
     @AppStorage("aiAPIModel") var aiAPIModel = ""

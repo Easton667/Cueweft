@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 // MARK: - 实时字幕气泡、逐字吐字与分段列表
 
@@ -96,9 +95,7 @@ extension LiveCaptionsView {
                 automaticFollowTask = Task { @MainActor in
                     await Task.yield()
                     guard !Task.isCancelled, canFollowLatestCaption, viewModel.state == .listening else { return }
-                    var transaction = Transaction(animation: nil)
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) { proxy.scrollTo(bottomAnchorID, anchor: .bottom) }
+                    scrollToBottom(proxy, animation: .easeOut(duration: 0.24))
                 }
             }
             .onAppear {
@@ -162,25 +159,10 @@ extension LiveCaptionsView {
         .transition(.opacity)
     }
 
-    func scrollToBottom(
-        _ proxy: ScrollViewProxy,
-        animated: Bool,
-        force: Bool = false,
-        animation: Animation = .spring(response: 0.42, dampingFraction: 0.86)
-    ) {
-        guard force || canFollowLatestCaption else { return }
-        Task { @MainActor in
-            // 等这一轮文字布局完成再滚，否则会滚到增长前的位置
-            await Task.yield()
-            guard force || canFollowLatestCaption else { return }
-            if animated {
-                withAnimation(animation) {
-                    proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-                }
-            } else {
-                proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-            }
-        }
+    func scrollToBottom(_ proxy: ScrollViewProxy, animation: Animation) {
+        var transaction = Transaction(animation: reduceMotion ? nil : animation)
+        transaction.disablesAnimations = reduceMotion
+        withTransaction(transaction) { proxy.scrollTo(bottomAnchorID, anchor: .bottom) }
     }
 
     private func polish(_ segment: CaptionSegment) {

@@ -10,7 +10,7 @@ struct TranslationLanguagePair: Equatable {
 @MainActor
 protocol TextTranslating: AnyObject {
     /// 设定翻译语言对
-    func setLanguagePair(source: Locale.Language, target: Locale.Language) async
+    func setLanguagePair(source: Locale.Language, target: Locale.Language)
     /// 接入由 SwiftUI translationTask 提供的系统翻译会话，返回会话令牌
     @discardableResult
     func attach(session: TranslationSession) -> Int
@@ -41,7 +41,7 @@ final class TranslationService: TextTranslating {
     private var waitTimeouts: [UUID: Task<Void, Never>] = [:]
     private var isProcessing = false
 
-    func setLanguagePair(source: Locale.Language, target: Locale.Language) async {
+    func setLanguagePair(source: Locale.Language, target: Locale.Language) {
         let pair = TranslationLanguagePair(source: source, target: target)
         guard requestedPair != pair else { return }
         requestedPair = pair

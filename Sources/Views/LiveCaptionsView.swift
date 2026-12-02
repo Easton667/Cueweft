@@ -15,7 +15,7 @@ struct LiveCaptionsView: View {
     let broadcastExtensionID = "com.example.sublingo.broadcast"
     let bottomAnchorID = "transcript-bottom"
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State var captionReveal = LiveCaptionReveal()
     @State var automaticFollowTask: Task<Void, Never>?
     @State var scrollLock: CaptionScrollLock = .off

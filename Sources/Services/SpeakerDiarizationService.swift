@@ -4,8 +4,7 @@ import Foundation
 import SwiftUI
 
 /// 本地说话人分离给出的一个时间片
-struct SpeakerSpan: Identifiable {
-    let id = UUID()
+struct SpeakerSpan {
     let speakerID: String
     /// 时间片保存当时的说话人编号和声别。
     var speaker: CaptionSpeaker? = nil
@@ -28,7 +27,7 @@ private struct SpeakerProfile {
 @MainActor
 final class SpeakerDiarizationService: ObservableObject {
     @Published private(set) var statusText = "未启用"
-    @Published private(set) var isReady = false
+    private var isReady = false
     @Published private(set) var speakerCount = 0
     @Published private(set) var lastChunkSeconds: Double = 0
     @Published private(set) var realtimeFactor: Double = 0

@@ -159,7 +159,7 @@ final class LiveSessionViewModel: ObservableObject {
         }
         wireCallbacks()
         if audioSourceMode == .systemAudio {
-            prepareSystemAudioServer()
+            systemAudioServer.start()
         }
     }
 
@@ -226,7 +226,7 @@ final class LiveSessionViewModel: ObservableObject {
         settings.audioSourceMode = mode
         settings.objectWillChange.send()
         if mode == .systemAudio {
-            prepareSystemAudioServer()
+            systemAudioServer.start()
         } else {
             systemAudioServer.stop()
         }
@@ -254,7 +254,7 @@ final class LiveSessionViewModel: ObservableObject {
         errorMessage = nil
         resetForNewRecording()
 
-        await translationService.setLanguagePair(
+        translationService.setLanguagePair(
             source: Locale.Language(identifier: sourceIdentifier),
             target: Locale.Language(identifier: targetIdentifier)
         )

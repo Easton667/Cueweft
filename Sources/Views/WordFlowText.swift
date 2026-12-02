@@ -5,8 +5,6 @@ import UIKit
 /// 把句子拆成可点击单词的文本视图：单击查词，横向滑动可选中一组单词并翻译
 struct WordFlowText: View {
     let text: String
-    let font: Font
-    var color: Color = .primary
     var onWordTap: (String) -> Void
 
     @State private var wordFrames: [Int: CGRect] = [:]
@@ -17,12 +15,10 @@ struct WordFlowText: View {
 
     var body: some View {
         let pieces = WordTokenizer.pieces(in: text)
-        FlowLayout(spacing: 0, lineSpacing: 2) {
+        FlowLayout {
             ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
                 if let word = piece.word, let wordIndex = piece.wordIndex {
                     Text(piece.text)
-                        .font(font)
-                        .foregroundStyle(color)
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(Color.accentColor.opacity(isSelected(wordIndex) ? 0.22 : 0))
@@ -41,11 +37,11 @@ struct WordFlowText: View {
                         .onTapGesture { onWordTap(word) }
                 } else {
                     Text(piece.text)
-                        .font(font)
-                        .foregroundStyle(color)
                 }
             }
         }
+        .font(.body)
+        .foregroundStyle(.primary)
         .coordinateSpace(name: coordinateSpace)
         .onPreferenceChange(WordFramePreferenceKey.self) { wordFrames = $0 }
         .gesture(HorizontalWordPan(
@@ -255,12 +251,28 @@ private enum WordTokenizer {
 // MARK: - 自动换行布局
 
 /// 简单的横向流式布局：放不下时换行，用于逐词排列
-struct FlowLayout: Layout {
-    var spacing: CGFloat = 0
-    var lineSpacing: CGFloat = 2
+private struct FlowLayout: Layout {
+    private let lineSpacing: CGFloat = 2
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
+        layout(subviews, width: proposal.width ?? .infinity)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = layout(subviews, width: bounds.width) { subview, frame in
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size)
+            )
+        }
+    }
+
+    /// 尺寸计算与落位共用换行规则。
+    private func layout(
+        _ subviews: Subviews,
+        width: CGFloat,
+        place: ((LayoutSubview, CGRect) -> Void)? = nil
+    ) -> CGSize {
         var x: CGFloat = 0
         var y: CGFloat = 0
         var lineHeight: CGFloat = 0
@@ -268,34 +280,16 @@ struct FlowLayout: Layout {
 
         for subview in subviews {
             let size = subview.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > maxWidth {
+            if x > 0, x + size.width > width {
                 x = 0
                 y += lineHeight + lineSpacing
                 lineHeight = 0
             }
-            x += size.width + spacing
+            place?(subview, CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width
             usedWidth = max(usedWidth, x)
             lineHeight = max(lineHeight, size.height)
         }
-        let width = maxWidth.isFinite ? maxWidth : usedWidth
-        return CGSize(width: width, height: y + lineHeight)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
-        var y = bounds.minY
-        var lineHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX, x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += lineHeight + lineSpacing
-                lineHeight = 0
-            }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            lineHeight = max(lineHeight, size.height)
-        }
+        return CGSize(width: width.isFinite ? width : usedWidth, height: y + lineHeight)
     }
 }

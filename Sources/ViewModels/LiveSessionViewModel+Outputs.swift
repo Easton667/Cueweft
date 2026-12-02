@@ -93,16 +93,6 @@ extension LiveSessionViewModel {
         }
     }
 
-    /// 自动模式：有灵动岛的 iPhone 用灵动岛；iPad 等默认用画中画
-    private var effectiveVisualMode: VisualMode {
-        switch settings.visualMode {
-        case .auto:
-            return UIDevice.current.userInterfaceIdiom == .pad ? .pictureInPicture : .liveActivity
-        case .liveActivity, .pictureInPicture:
-            return settings.visualMode
-        }
-    }
-
     /// 实验性说话人分离：设置开启后随录制启动，模型下载/初始化在后台进行
     func startSpeakerDiarizationIfNeeded() {
         guard settings.speakerDiarizationExperiment else { return }
@@ -115,29 +105,29 @@ extension LiveSessionViewModel {
 
     func autoStartVisualIfNeeded() {
         guard settings.autoStartLiveActivity, !didAttemptAutoStartVisual else { return }
-        switch effectiveVisualMode {
-        case .liveActivity:
+        // 自动模式下 iPad 使用画中画，其他设备使用实时活动。
+        let mode = settings.visualMode
+        let usePictureInPicture = mode == .pictureInPicture
+            || (mode == .auto && UIDevice.current.userInterfaceIdiom == .pad)
+        guard usePictureInPicture else {
             guard !isLiveActivityActive else { return }
             startLiveActivity()
             didAttemptAutoStartVisual = isLiveActivityActive
-        case .pictureInPicture:
-            guard CaptionPictureInPictureController.isSupported else { return }
-            guard !pipController.isRequested else { return }
-            // 画中画只允许在前台启动；广播开始时 App 通常已在后台，
-            // 强行启动可能被系统拒绝甚至闪退，改为回到前台后补启动
-            guard UIApplication.shared.applicationState == .active else {
-                pendingAutoPiPStart = true
-                schedulePendingAutoPiPStart()
-                return
-            }
-            pendingAutoPiPStart = false
-            pendingAutoPiPTask?.cancel()
-            pendingAutoPiPTask = nil
-            didAttemptAutoStartVisual = true
-            startPictureInPicture()
-        case .auto:
-            break
+            return
         }
+
+        guard CaptionPictureInPictureController.isSupported, !pipController.isRequested else { return }
+        // 广播开始时 App 可能在后台，回到前台后再启动画中画。
+        guard UIApplication.shared.applicationState == .active else {
+            pendingAutoPiPStart = true
+            schedulePendingAutoPiPStart()
+            return
+        }
+        pendingAutoPiPStart = false
+        pendingAutoPiPTask?.cancel()
+        pendingAutoPiPTask = nil
+        didAttemptAutoStartVisual = true
+        startPictureInPicture()
     }
 
     /// 系统面板可能吞掉 scenePhase 回调：轮询等待 App 回到前台后补启动画中画

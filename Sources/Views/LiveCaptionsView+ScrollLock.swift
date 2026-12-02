@@ -256,12 +256,11 @@ extension LiveCaptionsView {
     }
 
     private func resumeFollowingAfterLock(_ proxy: ScrollViewProxy) {
-        scrollToBottom(
-            proxy,
-            animated: true,
-            force: true,
-            animation: .spring(response: 0.55, dampingFraction: 0.82)
-        )
+        // 等锁定状态更新完成，再用同一入口滚到底部。
+        Task { @MainActor in
+            await Task.yield()
+            scrollToBottom(proxy, animation: .spring(response: 0.55, dampingFraction: 0.82))
+        }
     }
 }
 

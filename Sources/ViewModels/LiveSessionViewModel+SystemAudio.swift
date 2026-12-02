@@ -66,15 +66,11 @@ extension LiveSessionViewModel {
         startExternalRecognitionIfNeeded()
     }
 
-    func prepareSystemAudioServer() {
-        _ = systemAudioServer.start()
-    }
-
     /// 启动广播选择器前先拉起静音保活，以便切到其他 App 后也能接收 PCM。
     func prepareSystemAudioBroadcast() {
         systemAudio.dismissedByUser = false
         infoMessage = nil
-        prepareSystemAudioServer()
+        systemAudioServer.start()
         keepAlive.start()
         guard state != .listening else { return }
 
@@ -100,7 +96,7 @@ extension LiveSessionViewModel {
     /// 屏幕采集状态只用于辅助保活和恢复监听。实际音频和扩展的 STOP 决定会话起止。
     func handleScreenCaptureChange() {
         guard audioSourceMode == .systemAudio else { return }
-        prepareSystemAudioServer()
+        systemAudioServer.start()
         guard !systemAudioServer.hasRecentActivity else { return }
         guard state == .listening || systemAudio.preparationDeadline != nil || activeScreen?.isCaptured == true else {
             systemAudio.dismissedByUser = false
@@ -139,7 +135,6 @@ extension LiveSessionViewModel {
         systemAudio.dismissedByUser = false
         guard audioSourceMode == .systemAudio else { return }
         infoMessage = nil
-        clearSystemAudioInput()
         if state == .listening {
             stop()
         } else {
@@ -256,7 +251,7 @@ extension LiveSessionViewModel {
         resetPartialPreview()
         systemAudio.recognitionTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            await self.translationService.setLanguagePair(
+            self.translationService.setLanguagePair(
                 source: Locale.Language(identifier: self.sourceIdentifier),
                 target: Locale.Language(identifier: self.targetIdentifier)
             )
@@ -332,7 +327,7 @@ extension LiveSessionViewModel {
         }
         keepAlive.ensureRunning()
         refreshSystemAudioInputStage(now: now)
-        _ = systemAudioServer.start()
+        systemAudioServer.start()
         if UIApplication.shared.applicationState == .background {
             restartSystemAudioListenerIfNeeded(now: now)
         }

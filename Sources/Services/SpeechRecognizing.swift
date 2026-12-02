@@ -26,10 +26,3 @@ protocol SpeechRecognizing: AnyObject {
     /// 外部音频识别是否已成功启动并在运行（用于判断启动是否失败）
     var isExternalAudioRunning: Bool { get }
 }
-
-/// 默认实现：非 Speech 引擎（如 WhisperKit）可按需覆盖
-extension SpeechRecognizing {
-    func startExternalAudio(sessionStartedAt: Date) async {}
-    func appendExternalBuffer(_ buffer: AVAudioPCMBuffer) {}
-    var isExternalAudioRunning: Bool { true }
-}

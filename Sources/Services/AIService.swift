@@ -6,8 +6,7 @@ import SwiftUI
 final class AIService: ObservableObject {
 
     private let settings: SettingsStore
-    /// 苹果智能 Provider 的存储（AnyObject 承载，避免在不满足 iOS 26 可用性的位置直接引用该类）
-    private var appleProviderStorage: AnyObject?
+    private lazy var appleProvider = AppleIntelligenceProvider()
 
     init(settings: SettingsStore) {
         self.settings = settings
@@ -17,11 +16,11 @@ final class AIService: ObservableObject {
 
     /// 设备是否可用苹果智能（iOS 26 + Apple Intelligence 机型且已开启）
     static var appleIntelligenceAvailable: Bool {
-        AppleIntelligenceAvailability.isAvailable
+        AppleIntelligenceSupport.isAvailable
     }
 
     static var appleIntelligenceUnavailableReason: String? {
-        AppleIntelligenceAvailability.unavailabilityReason
+        AppleIntelligenceSupport.unavailabilityReason
     }
 
     /// 是否有可用的 AI 引擎供摘要 / 润色使用
@@ -47,10 +46,8 @@ final class AIService: ObservableObject {
             return "自定义 AI API"
         case .api:
             return "自定义 AI API（未配置）"
-        case .off:
+        case .auto, .off:
             return "已关闭"
-        case .auto:
-            return "未选择引擎"
         }
     }
 
@@ -70,7 +67,7 @@ final class AIService: ObservableObject {
     }
 
     func polish(segment: CaptionSegment, targetLanguage: String? = nil) async -> String? {
-        guard isAvailable, let text = segment.translatedText else { return nil }
+        guard let text = segment.translatedText else { return nil }
         let identifier = targetLanguage ?? settings.targetLanguageIdentifier
         let languageName = LanguageOption.option(for: identifier).displayName
         return await run { provider in
@@ -81,7 +78,6 @@ final class AIService: ObservableObject {
     /// AI 语义断句：返回按顺序排列的完整句子；模型改写原文时返回 nil
     /// - Parameter context: 前几段已确定字幕，仅用于理解语境
     func segmentSentences(_ text: String, context: String? = nil) async -> [String]? {
-        guard isAvailable else { return nil }
         guard let content = await run({ provider in
             try await provider.segment(text, context: context)
         }) else { return nil }
@@ -90,7 +86,6 @@ final class AIService: ObservableObject {
 
     /// 结合句子语境解释单词，输出语言取当前译文语言
     func explainWord(_ word: String, sentence: String) async -> String? {
-        guard isAvailable else { return nil }
         let languageName = LanguageOption.option(for: settings.targetLanguageIdentifier).displayName
         return await run { provider in
             try await provider.explainWord(word, sentence: sentence, outputLanguage: languageName)
@@ -98,7 +93,7 @@ final class AIService: ObservableObject {
     }
 
     func analyzeSpeakerNames(in lines: [AISpeakerNameLine]) async -> [Int: String] {
-        guard isAvailable, let context = AISpeakerNameAnalysis.message(for: lines),
+        guard let context = AISpeakerNameAnalysis.message(for: lines),
               let result = await run({ try await $0.analyzeSpeakerNames(context) }) else { return [:] }
         return AISpeakerNameAnalysis.names(from: result, using: lines)
     }
@@ -121,8 +116,8 @@ final class AIService: ObservableObject {
         do {
             switch resolvedMode {
             case .apple:
-                guard Self.appleIntelligenceAvailable, let provider = appleProviderValue() else { return nil }
-                return try await operation(provider)
+                guard Self.appleIntelligenceAvailable else { return nil }
+                return try await operation(appleProvider)
             case .api:
                 guard settings.isAPIConfigured else { return nil }
                 let provider = OpenAICompatibleProvider(config: .init(
@@ -140,18 +135,5 @@ final class AIService: ObservableObject {
             #endif
             return nil
         }
-    }
-
-    private func appleProviderValue() -> (any TextAIProviding)? {
-        #if canImport(FoundationModels)
-        if let provider = appleProviderStorage as? AppleIntelligenceProvider {
-            return provider
-        }
-        let provider = AppleIntelligenceProvider()
-        appleProviderStorage = provider
-        return provider
-        #else
-        return nil
-        #endif
     }
 }

@@ -27,9 +27,8 @@ final class SystemAudioStreamServer {
     /// App 是否在前台：后台被挂起时不能把“暂时收不到包”误判成共享结束
     private var isAppActive = true
 
-    /// 开始监听广播连接；返回是否成功
-    @discardableResult
-    func start() -> Bool {
+    /// 开始监听广播连接，失败时自动重试。
+    func start() {
         shouldListen = true
         if let listener {
             // 监听器可能已被系统取消/失败，这种情况下要重建，否则会一直“假等待”
@@ -37,10 +36,10 @@ final class SystemAudioStreamServer {
             case .failed, .cancelled, .waiting:
                 clearListener()
             default:
-                return true
+                return
             }
         }
-        guard let port = NWEndpoint.Port(rawValue: AudioStreamProtocol.port) else { return false }
+        guard let port = NWEndpoint.Port(rawValue: AudioStreamProtocol.port) else { return }
         do {
             let parameters = NWParameters.tcp
             parameters.allowLocalEndpointReuse = true
@@ -70,10 +69,8 @@ final class SystemAudioStreamServer {
             }
             listener.start(queue: DispatchQueue(label: "system.audio.listener"))
             self.listener = listener
-            return true
         } catch {
             scheduleListenerRetry()
-            return false
         }
     }
 
@@ -282,7 +279,7 @@ final class SystemAudioStreamServer {
             guard !Task.isCancelled, let self else { return }
             self.listenerRetryTask = nil
             guard self.shouldListen, self.listener == nil else { return }
-            _ = self.start()
+            self.start()
         }
     }
 
