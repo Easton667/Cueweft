@@ -33,6 +33,10 @@ extension LiveSessionViewModel {
 
     /// 以约 12Hz 的频率发布部分识别结果，避免高频刷新造成文字抖动；尾部补发保证文本不丢失
     func publishPartialText(_ text: String) {
+        guard Self.containsSpeechContent(text) else {
+            resetPartialPreview()
+            return
+        }
         latestPartialText = text
         let now = Date()
         let elapsed = now.timeIntervalSince(lastPartialPublish)
@@ -61,11 +65,16 @@ extension LiveSessionViewModel {
         livePartialText = ""
     }
 
+    /// 识别器在静音处可能只给出断句符号。含文字或数字的句子保留完整标点。
+    private static func containsSpeechContent(_ text: String) -> Bool {
+        text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
+    }
+
     func handleFinalSegment(_ text: String, startTime: TimeInterval) {
         // 一句结束：先清空实时预览；有 AI 时先进入缓冲，停顿后整理成完整句子
         resetPartialPreview()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard Self.containsSpeechContent(trimmed) else { return }
 
         // 暂停时落下已识别的尾句，实时气泡继续保持暂停提示。
         guard !isRecognitionPaused, aiService.isAvailable else {
@@ -82,7 +91,7 @@ extension LiveSessionViewModel {
     /// 把最终确定的句子落库，并异步回填译文
     private func appendCommittedSegment(_ text: String, startTime: TimeInterval) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard Self.containsSpeechContent(trimmed) else { return }
         let speaker = settings.speakerDiarizationExperiment
             ? speakerDiarization.speaker(for: startTime, allowsNearbyMatch: false)
             : nil

@@ -6,6 +6,8 @@ struct TranscriptListView: View {
     @EnvironmentObject private var store: TranscriptStore
     @EnvironmentObject private var settings: SettingsStore
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var openSession: TranscriptSession?
     @State private var isSelecting = false
     @State private var selectedIDs: Set<UUID> = []
     @State private var pendingDeletion: Set<UUID> = []
@@ -21,20 +23,12 @@ struct TranscriptListView: View {
                         description: Text("完成一次实时字幕后，会话记录会显示在这里。")
                     )
                 } else {
-                    List(selection: isSelecting ? $selectedIDs : nil) {
+                    List {
                         ForEach(store.sessions) { session in
-                            if isSelecting {
-                                sessionRow(session)
-                                    .tag(session.id)
-                            } else {
-                                NavigationLink(value: session) {
-                                    sessionRow(session)
-                                }
-                            }
+                            historyRow(session)
                         }
                         .onDelete(perform: isSelecting ? nil : deleteRows)
                     }
-                    .environment(\.editMode, .constant(isSelecting ? .active : .inactive))
                 }
             }
             .navigationTitle(isSelecting ? "已选 \(selectedIDs.count) 项" : "历史")
@@ -44,8 +38,7 @@ struct TranscriptListView: View {
                 if !store.sessions.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(isSelecting ? "取消" : "多选") {
-                            selectedIDs.removeAll()
-                            isSelecting.toggle()
+                            setSelecting(!isSelecting)
                         }
                     }
                 }
@@ -77,20 +70,60 @@ struct TranscriptListView: View {
             .confirmationDialog("删除选中的 \(pendingDeletion.count) 条记录？", isPresented: $confirmsDeletion, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
                     store.sessions.filter { pendingDeletion.contains($0.id) }.forEach { store.delete($0) }
-                    selectedIDs.removeAll()
-                    isSelecting = false
+                    setSelecting(false)
                 }
                 Button("取消", role: .cancel) {}
             }
             .onChange(of: store.sessions.map(\.id)) { _, ids in
                 guard isSelecting else { return }
                 selectedIDs.formIntersection(ids)
-                if ids.isEmpty { isSelecting = false }
+                if ids.isEmpty { setSelecting(false) }
             }
-            .navigationDestination(for: TranscriptSession.self) { session in
+            .navigationDestination(item: $openSession) { session in
                 TranscriptDetailView(session: session)
             }
         }
+    }
+
+    private func setSelecting(_ enabled: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+            selectedIDs.removeAll()
+            isSelecting = enabled
+        }
+    }
+
+    private func historyRow(_ session: TranscriptSession) -> some View {
+        let selected = selectedIDs.contains(session.id)
+        return Button {
+            if !isSelecting {
+                openSession = session
+            } else if selected {
+                selectedIDs.remove(session.id)
+            } else {
+                selectedIDs.insert(session.id)
+            }
+        } label: {
+            HStack(spacing: 0) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .frame(width: 24)
+                    .frame(width: isSelecting ? 34 : 0, alignment: .leading)
+                    .opacity(isSelecting ? 1 : 0)
+                    .clipped()
+                    .accessibilityHidden(true)
+                sessionRow(session)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .opacity(isSelecting ? 0 : 1)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected && isSelecting ? .isSelected : [])
     }
 
     private func deleteRows(at offsets: IndexSet) {
@@ -226,7 +259,6 @@ private struct TranscriptDetailView: View {
     ) -> some View {
         CaptionSegmentRow(
             segment: segment,
-            showsPolishedHighlight: true,
             onPolishRequest: { polish(segment) },
             onWordTap: { word, sentence in
                 wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)

@@ -19,8 +19,7 @@ struct LiveCaptionLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Image(systemName: "captions.bubble")
-                        .foregroundStyle(.yellow)
+                    ActivityWaveform(size: 22)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     // 灵动岛不展示说话内容，只显示状态与语言对
@@ -35,17 +34,28 @@ struct LiveCaptionLiveActivity: Widget {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
-                Image(systemName: "captions.bubble")
-                    .foregroundStyle(.yellow)
+                ActivityWaveform(size: 16)
             } compactTrailing: {
                 // 右侧留空，紧凑态只显示左侧字幕图标
                 EmptyView()
             } minimal: {
-                Image(systemName: "captions.bubble")
-                    .foregroundStyle(.yellow)
+                ActivityWaveform(size: 16)
             }
-            .keylineTint(.yellow)
+            .keylineTint(.cyan)
         }
+    }
+}
+
+/// 紧凑态保持清晰的单色波形，展开时沿用相同轮廓。
+private struct ActivityWaveform: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "waveform")
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: size, weight: .semibold, design: .rounded))
+            .foregroundStyle(.cyan)
+            .accessibilityLabel("实时字幕")
     }
 }
 
@@ -56,8 +66,7 @@ private struct LockScreenCaptionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "captions.bubble")
-                    .foregroundStyle(.yellow)
+                ActivityWaveform(size: 17)
                 Text(state.languagePair)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
