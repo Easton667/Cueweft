@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 设置页：实时字幕、字幕浮窗、记录与 AI
+/// 设置页：实时字幕、说话人、字幕浮窗、记录与 AI
 struct SettingsView: View {
 
     @EnvironmentObject private var settings: SettingsStore
@@ -15,15 +15,10 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 captionSection
+                speakerSection
                 floatingCaptionSection
                 historyAndAISection
-                // 版本号随页面滚动，放在内容末尾，不单独占一个列表行
-                Text("版本 \(appVersion)")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                settingsFooter
             }
             .softTopEdgeEffect()
             .navigationTitle("设置")
@@ -59,52 +54,49 @@ struct SettingsView: View {
                 get: { settings.keepScreenOnWhileRecognizing },
                 set: { settings.keepScreenOnWhileRecognizing = $0 }
             ))
+        } header: {
+            Text("实时字幕")
+        } footer: {
+            Text("语音识别在设备端运行。")
+        }
+    }
+
+    private var speakerSection: some View {
+        Section {
             Toggle("标注说话人（实验）", isOn: speakerExperimentBinding)
             Toggle("AI 识别说话人姓名", isOn: Binding(
                 get: { settings.speakerNameRecognitionEnabled },
                 set: { viewModel.setSpeakerNameRecognitionEnabled($0) }
             ))
             .disabled(!settings.speakerDiarizationExperiment)
+
             if settings.speakerDiarizationExperiment {
-                speakerDetails
+                speakerStatusRow
             }
         } header: {
-            Text("实时字幕")
+            Text("说话人")
         } footer: {
             if settings.speakerDiarizationExperiment, settings.speakerNameRecognitionEnabled {
                 if aiService.isAvailable {
-                    Text("AI 根据自报姓名、称呼和回应推断姓名。使用自定义 AI API 时会发送近期字幕原文，识别出的姓名随会话保存在本机。")
+                    Text("使用自定义 AI API 时会发送近期字幕原文。姓名随会话保存在本机。")
                 } else {
-                    Text("识别说话人姓名需要可用的 AI 引擎。")
+                    Text("识别姓名需要可用的 AI 引擎，可在「记录与 AI」中设置。")
                 }
-            } else {
-                Text("语音识别在设备端运行。")
+            } else if settings.speakerDiarizationExperiment {
+                Text("标注设置在下次开始识别时生效。")
             }
         }
     }
 
-    private var speakerDetails: some View {
-        DisclosureGroup {
-            LabeledContent("模型", value: speakerDiarization.modelNickname)
-            LabeledContent("模型大小", value: speakerDiarization.modelSizeText)
-            LabeledContent("已识别人数", value: speakerCountText)
-            LabeledContent("说话人", value: speakerDiarization.speakerSummaryText)
-            LabeledContent("最近窗口耗时", value: lastChunkText)
-            LabeledContent("处理速度", value: realtimeFactorText)
-            LabeledContent("设备热状态", value: speakerDiarization.thermalStateText)
-            Text("模型下载完成后可离线使用。更改开关后，下次开始识别时生效。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        } label: {
-            LabeledContent("说话人详情") {
-                HStack(spacing: 6) {
-                    if speakerDiarization.isPreparingModel {
-                        ProgressView().controlSize(.mini)
-                    }
-                    Text(speakerDiarization.statusText)
+    private var speakerStatusRow: some View {
+        LabeledContent("标注状态") {
+            HStack(spacing: 6) {
+                if speakerDiarization.isPreparingModel {
+                    ProgressView().controlSize(.mini)
                 }
-                .foregroundStyle(.secondary)
+                Text(speakerDiarization.statusText)
             }
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -122,20 +114,6 @@ struct SettingsView: View {
                 }
             }
         )
-    }
-
-    private var speakerCountText: String {
-        speakerDiarization.speakerCount > 0 ? "\(speakerDiarization.speakerCount) 人" : "—"
-    }
-
-    private var lastChunkText: String {
-        guard speakerDiarization.lastChunkSeconds > 0 else { return "—" }
-        return String(format: "%.2f 秒 / 5 秒音频", speakerDiarization.lastChunkSeconds)
-    }
-
-    private var realtimeFactorText: String {
-        guard speakerDiarization.realtimeFactor > 0 else { return "—" }
-        return String(format: "%.1f 倍实时", speakerDiarization.realtimeFactor)
     }
 
     private var floatingCaptionSection: some View {
@@ -243,6 +221,30 @@ struct SettingsView: View {
             .onChange(of: apiKeyInput) { _, newValue in
                 settings.setAPIKey(newValue)
             }
+    }
+
+    private var settingsFooter: some View {
+        VStack(spacing: 0) {
+            Text("版本 \(appVersion)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            if let profileURL = URL(string: "https://github.com/chengxuanawa") {
+                Link(destination: profileURL) {
+                    Image(decorative: "GitHubMark")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 22, height: 22)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开 GitHub 个人主页")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 
     private var appVersion: String {

@@ -198,7 +198,7 @@ extension LiveSessionViewModel {
 
         Task { [weak self] in
             guard let self,
-                  let summary = await self.aiService.summarize(session: snapshot) else { return }
+                  let summary = try? await self.aiService.summarize(session: snapshot) else { return }
             self.transcriptStore.update(snapshot.id) { record in
                 if record.summary == nil { record.summary = summary }
             }

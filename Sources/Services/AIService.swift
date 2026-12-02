@@ -53,17 +53,12 @@ final class AIService: ObservableObject {
 
     // MARK: - 能力
 
-    func summarize(session: TranscriptSession) async -> String? {
-        guard isAvailable else { return nil }
-        let parts = session.segments.map { segment -> String in
-            if let translated = segment.displayTranslatedText {
-                return "\(segment.originalText)\n译文：\(translated)"
-            }
-            return segment.originalText
-        }
-        return await run { provider in
-            try await provider.summarize(parts.joined(separator: "\n"))
-        }
+    func summarize(
+        session: TranscriptSession,
+        onProgress: (String) -> Void = { _ in }
+    ) async throws -> String {
+        guard let provider = availableProvider() else { throw TranscriptSummaryError.engineUnavailable }
+        return try await TranscriptSummarizer.summarize(session, using: provider, onProgress: onProgress)
     }
 
     func polish(segment: CaptionSegment, targetLanguage: String? = nil) async -> String? {
@@ -112,23 +107,26 @@ final class AIService: ObservableObject {
         }
     }
 
+    private func availableProvider() -> (any TextAIProviding)? {
+        switch resolvedMode {
+        case .apple:
+            return Self.appleIntelligenceAvailable ? appleProvider : nil
+        case .api:
+            guard settings.isAPIConfigured else { return nil }
+            return OpenAICompatibleProvider(config: .init(
+                endpoint: settings.aiAPIEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+                apiKey: settings.apiKey,
+                model: settings.aiAPIModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            ))
+        case .auto, .off:
+            return nil
+        }
+    }
+
     private func run(_ operation: (any TextAIProviding) async throws -> String?) async -> String? {
+        guard let provider = availableProvider() else { return nil }
         do {
-            switch resolvedMode {
-            case .apple:
-                guard Self.appleIntelligenceAvailable else { return nil }
-                return try await operation(appleProvider)
-            case .api:
-                guard settings.isAPIConfigured else { return nil }
-                let provider = OpenAICompatibleProvider(config: .init(
-                    endpoint: settings.aiAPIEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
-                    apiKey: settings.apiKey,
-                    model: settings.aiAPIModel.trimmingCharacters(in: .whitespacesAndNewlines)
-                ))
-                return try await operation(provider)
-            case .auto, .off:
-                return nil
-            }
+            return try await operation(provider)
         } catch {
             #if DEBUG
             print("[AIService] 请求失败：\(error.localizedDescription)")

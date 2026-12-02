@@ -12,10 +12,11 @@ final class AppleIntelligenceProvider: TextAIProviding {
     private var explainSession: LanguageModelSession?
 
     func summarize(_ text: String) async throws -> String? {
-        let response = try await summarizeSessionValue().respond(
-            to: "请综合下面的原文与译文做压缩归纳，摘要必须使用原文的语言，不要翻译成译文的语言；不要新增或改写内容：\n\n\(text)",
-            options: GenerationOptions(temperature: 0.1)
-        )
+        // 每次摘要使用独立会话，避免此前摘要的提示与结果占用本次上下文。
+        let session = LanguageModelSession(instructions: Instructions { AISummaryPrompt.system })
+        var options = GenerationOptions(temperature: 0.1)
+        options.maximumResponseTokens = 650
+        let response = try await session.respond(to: text, options: options)
         return AITextSanitizer.plainText(response.content)
     }
 
@@ -65,18 +66,6 @@ final class AppleIntelligenceProvider: TextAIProviding {
     }
 
     // MARK: - 私有
-
-    private func summarizeSessionValue() -> LanguageModelSession {
-        if let summarizeSession { return summarizeSession }
-        let session = LanguageModelSession(
-            instructions: Instructions {
-                AISummaryPrompt.system
-            }
-        )
-        session.prewarm()
-        summarizeSession = session
-        return session
-    }
 
     private func polishSessionValue() -> LanguageModelSession {
         if let polishSession { return polishSession }

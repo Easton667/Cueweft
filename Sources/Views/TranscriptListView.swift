@@ -203,7 +203,9 @@ private struct TranscriptDetailView: View {
     @EnvironmentObject private var settings: SettingsStore
 
     private let initialSession: TranscriptSession
-    @State private var isSummarizing = false
+    @State private var summaryProgress: String?
+    @State private var summaryError: String?
+    @State private var revealSummary = false
     /// 单词释义弹窗
     @State private var wordLookupRequest: WordLookupRequest?
 
@@ -216,24 +218,41 @@ private struct TranscriptDetailView: View {
     }
 
     var body: some View {
-        ScrollView {
-            let snapshot = session
-            LazyVStack(spacing: 0) {
-                if let summary = snapshot.summary {
-                    TranscriptSummaryCard(summary: summary)
-                        .transition(.blurReplace)
+        ScrollViewReader { proxy in
+            ScrollView {
+                let snapshot = session
+                LazyVStack(spacing: 0) {
+                    if let summary = snapshot.summary {
+                        TranscriptSummaryCard(summary: summary)
+                            .id("history-summary")
+                            .transition(.blurReplace)
+                    }
+                    ForEach(Array(snapshot.segments.enumerated()), id: \.element.id) { index, segment in
+                        let previousSpeaker = index > 0 ? snapshot.segments[index - 1].speaker : nil
+                        historyCaptionRow(
+                            segment,
+                            name: historySpeakerName(for: segment.speaker, in: snapshot),
+                            after: previousSpeaker,
+                            hasPrevious: index > 0 || snapshot.summary != nil
+                        )
+                    }
                 }
-                ForEach(Array(snapshot.segments.enumerated()), id: \.element.id) { index, segment in
-                    let previousSpeaker = index > 0 ? snapshot.segments[index - 1].speaker : nil
-                    historyCaptionRow(
-                        segment,
-                        name: historySpeakerName(for: segment.speaker, in: snapshot),
-                        after: previousSpeaker,
-                        hasPrevious: index > 0 || snapshot.summary != nil
-                    )
-                }
+                .padding(.vertical, 12)
             }
-            .padding(.vertical, 12)
+            .onChange(of: revealSummary) { _, _ in
+                proxy.scrollTo("history-summary", anchor: .top)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let summaryProgress {
+                ProgressView(summaryProgress)
+                    .font(.footnote)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 12)
+                    .allowsHitTesting(false)
+            }
         }
         // 与实时字幕页一致：用系统背景色作底，气泡的 secondary 底色和描边才清晰
         .background(Color(.systemBackground))
@@ -245,6 +264,14 @@ private struct TranscriptDetailView: View {
                 .presentationDetents([.height(300), .medium])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
+        }
+        .alert("摘要未生成", isPresented: Binding(
+            get: { summaryError != nil },
+            set: { if !$0 { summaryError = nil } }
+        )) {
+            Button("好", role: .cancel) { summaryError = nil }
+        } message: {
+            Text(summaryError ?? "")
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -284,25 +311,33 @@ private struct TranscriptDetailView: View {
         Button {
             summarize()
         } label: {
-            if isSummarizing {
+            if summaryProgress != nil {
                 ProgressView()
             } else {
                 Image(systemName: "sparkles")
             }
         }
-        .disabled(!aiService.isAvailable || isSummarizing)
+        .disabled(summaryProgress != nil)
         .accessibilityLabel("生成 AI 摘要")
     }
 
     private func summarize() {
-        guard !isSummarizing else { return }
-        isSummarizing = true
+        guard summaryProgress == nil else { return }
+        let snapshot = session
+        summaryProgress = "正在准备摘要…"
         Task {
-            defer { isSummarizing = false }
-            let snapshot = session
-            guard let summary = await aiService.summarize(session: snapshot) else { return }
-            withAnimation(.easeOut(duration: 0.34)) {
-                store.update(snapshot.id) { $0.summary = summary }
+            defer { summaryProgress = nil }
+            do {
+                let summary = try await aiService.summarize(session: snapshot) { progress in
+                    summaryProgress = progress
+                }
+                withAnimation(.easeOut(duration: 0.34)) {
+                    store.update(snapshot.id) { $0.summary = summary }
+                }
+                revealSummary.toggle()
+            } catch {
+                summaryError = (error as? TranscriptSummaryError)?.errorDescription
+                    ?? "AI 请求失败，请检查引擎配置或网络后重试。"
             }
         }
     }
