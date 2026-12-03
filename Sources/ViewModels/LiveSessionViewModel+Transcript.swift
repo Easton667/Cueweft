@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 import SwiftUI
 import Translation
 
@@ -71,7 +72,7 @@ extension LiveSessionViewModel {
     }
 
     func handleFinalSegment(_ text: String, startTime: TimeInterval) {
-        // 一句结束：先清空实时预览；有 AI 时先进入缓冲，停顿后整理成完整句子
+        // 系统识别定稿后，已完整的句子可直接翻译。
         resetPartialPreview()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.containsSpeechContent(trimmed) else { return }
@@ -82,7 +83,13 @@ extension LiveSessionViewModel {
             return
         }
 
-        pendingChunks.append(PendingSpeechChunk(text: trimmed, startTime: startTime))
+        let chunk = PendingSpeechChunk(text: trimmed, startTime: startTime)
+        if pendingChunks.isEmpty, Self.endsWithSentenceMark(trimmed) {
+            commitSentences(Self.fallbackSegments(for: trimmed), from: [chunk])
+            return
+        }
+
+        pendingChunks.append(chunk)
         pendingText = pendingChunks.map(\.text).joined()
         updateVisuals(original: trimmed, translated: nil)
         schedulePendingSegmentation()
@@ -118,10 +125,9 @@ extension LiveSessionViewModel {
 
         segmentationTask?.cancel()
         let force = pendingText.count >= 120 || pendingChunks.count >= 4
-        let endsWithSentenceMark = pendingText.last.map { "。！？!?…".contains($0) } ?? false
-        let delay: Duration = endsWithSentenceMark ? .milliseconds(300) : .milliseconds(800)
+        let shouldCoalesce = !force && !Self.endsWithSentenceMark(pendingText)
         segmentationTask = Task { [weak self] in
-            if !force { try? await Task.sleep(for: delay) }
+            if shouldCoalesce { try? await Task.sleep(for: .milliseconds(220)) }
             guard let self, !Task.isCancelled else { return }
             await self.segmentAndCommitPending()
         }
@@ -132,8 +138,21 @@ extension LiveSessionViewModel {
         let chunks = pendingChunks
         let original = chunks.map(\.text).joined()
         let context = recentSegmentContext.isEmpty ? nil : recentSegmentContext.joined(separator: "\n")
+        segmentationDeadlineTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(650))
+            guard let self, !Task.isCancelled else { return }
+            self.segmentationTask?.cancel()
+            self.finishPendingSegmentation(chunks, sentences: nil, original: original)
+        }
+
         let sentences = await aiService.segmentSentences(original, context: context)
         guard !Task.isCancelled else { return }
+        finishPendingSegmentation(chunks, sentences: sentences, original: original)
+    }
+
+    private func finishPendingSegmentation(_ chunks: [PendingSpeechChunk], sentences: [String]?, original: String) {
+        segmentationDeadlineTask?.cancel()
+        segmentationDeadlineTask = nil
         segmentationTask = nil
         isSegmentingPending = false
 
@@ -156,6 +175,8 @@ extension LiveSessionViewModel {
     }
 
     private func takePendingChunks() -> [PendingSpeechChunk] {
+        segmentationDeadlineTask?.cancel()
+        segmentationDeadlineTask = nil
         segmentationTask?.cancel()
         segmentationTask = nil
         isSegmentingPending = false
@@ -172,21 +193,23 @@ extension LiveSessionViewModel {
         }
     }
 
-    /// AI 不可用或返回无效内容时，用本地标点做兜底切分
+    private static func endsWithSentenceMark(_ text: String) -> Bool {
+        let closingMarks = CharacterSet(charactersIn: "\"'”’」』》）)]}")
+        let sentence = text.trimmingCharacters(in: closingMarks)
+        return sentence.last.map { ".。！？!?…।॥؟".contains($0) } ?? false
+    }
+
+    /// 使用本地句界切分，保留缩写、小数和正常标点。
     private static func fallbackSegments(for text: String) -> [String] {
-        var result: [String] = []
-        var current = ""
-        for character in text {
-            current.append(character)
-            if "。！？!?\n".contains(character) {
-                let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { result.append(trimmed) }
-                current = ""
-            }
-        }
-        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tail.isEmpty { result.append(tail) }
-        return result.isEmpty ? [text] : result
+        let tokenizer = NLTokenizer(unit: .sentence)
+        tokenizer.string = text
+        let sentences = tokenizer.tokens(for: text.startIndex..<text.endIndex)
+            .map { text[$0].trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let originalContent = text.filter { !$0.isWhitespace }
+        let segmentedContent = sentences.joined().filter { !$0.isWhitespace }
+        guard segmentedContent == originalContent else { return [text] }
+        return sentences.isEmpty ? [text] : sentences
     }
 
     /// 根据句子在原文中的位置，映射到所属识别片段的起始时间

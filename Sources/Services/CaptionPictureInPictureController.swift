@@ -13,6 +13,11 @@ final class CaptionPictureInPictureController: NSObject {
         case idle, waitingForAvailability, starting
     }
 
+    private struct CaptionFrame: Equatable {
+        let original: String
+        let translated: String?
+    }
+
     private var isActive = false
     private var startStage = StartStage.idle
 
@@ -50,7 +55,8 @@ final class CaptionPictureInPictureController: NSObject {
     private var prefersVideoCallSource = true
     private var pipController: AVPictureInPictureController?
     private var hostView: UIView?
-    private var lastContent: (original: String, translated: String?)?
+    private var lastContent: CaptionFrame?
+    private var renderedContent: CaptionFrame?
     /// 相对时间基准，用于给样本缓冲打时间戳
     private let playbackAnchor = CACurrentMediaTime()
     private var startTimeoutTask: Task<Void, Never>?
@@ -110,6 +116,7 @@ final class CaptionPictureInPictureController: NSObject {
         }
         let controller = AVPictureInPictureController(contentSource: source)
         controller.delegate = self
+        controller.canStartPictureInPictureAutomaticallyFromInline = false
         if !prefersVideoCallSource {
             controller.requiresLinearPlayback = true
         }
@@ -128,38 +135,59 @@ final class CaptionPictureInPictureController: NSObject {
         AVPictureInPictureController.isPictureInPictureSupported()
     }
 
-    /// 进入画中画；返回是否成功发起
-    @discardableResult
-    func start() -> Bool {
-        guard Self.isSupported else { return false }
-        // 系统要求画中画在前台发起；后台调用可能被拒绝甚至触发系统异常
-        guard UIApplication.shared.applicationState == .active else { return false }
-        if isRequested || pipController?.isPictureInPictureActive == true { return true }
-        // 不再把音频会话切到 .playback：那会抢占麦克风，导致录音中开画中画时识别掉线
+    /// 在字幕页可见时准备控制器和首帧，系统可以提前判断画中画是否可用。
+    func prepare() {
+        guard Self.isSupported, UIApplication.shared.applicationState == .active, pipController == nil else { return }
         attachToWindow()
         ensureController()
+        guard pipController != nil else { return }
+        renderLatestIfNeeded()
+    }
+
+    /// 进入画中画；返回是否成功发起。
+    @discardableResult
+    func start() -> Bool {
+        guard UIApplication.shared.applicationState == .active else { return false }
+        if isRequested || pipController?.isPictureInPictureActive == true { return true }
+        prepare()
         guard let pipController else { return false }
-        displayLayer.flush()
-        render(original: lastContent?.original ?? "SubLingo", translated: lastContent?.translated)
+        renderLatestIfNeeded()
 
         startStage = .waitingForAvailability
         if pipController.isPictureInPicturePossible {
             startWhenAvailable(pipController)
         } else {
+            let wait: Duration = prefersVideoCallSource && UIDevice.current.userInterfaceIdiom != .pad
+                ? .milliseconds(850) : .milliseconds(1500)
             startTimeoutTask = Task { [weak self, weak pipController] in
-                try? await Task.sleep(for: .milliseconds(1500))
+                try? await Task.sleep(for: wait)
                 guard let self, let pipController, !Task.isCancelled else { return }
-                self.startWhenAvailable(pipController)
+                guard self.pipController === pipController, self.startStage == .waitingForAvailability else { return }
+                if pipController.isPictureInPicturePossible, UIApplication.shared.applicationState == .active {
+                    self.startWhenAvailable(pipController)
+                } else {
+                    self.recoverFromStartFailure()
+                }
             }
         }
         return true
     }
 
     private func startWhenAvailable(_ controller: AVPictureInPictureController) {
-        guard pipController === controller, startStage == .waitingForAvailability else { return }
+        guard pipController === controller, startStage == .waitingForAvailability,
+              UIApplication.shared.applicationState == .active, controller.isPictureInPicturePossible else { return }
         cancelStartTimeout()
         startStage = .starting
         controller.startPictureInPicture()
+    }
+
+    private func recoverFromStartFailure() {
+        if prefersVideoCallSource {
+            prefersVideoCallSource = false
+            teardownController()
+            if start() { return }
+        }
+        finishStop(requestSystemStop: false)
     }
 
     private func cancelStartTimeout() {
@@ -175,7 +203,7 @@ final class CaptionPictureInPictureController: NSObject {
         shapeRestartTask?.cancel()
         shapeRestartTask = nil
         pipController?.delegate = nil
-        if requestSystemStop {
+        if requestSystemStop, isActive || startStage == .starting {
             pipController?.stopPictureInPicture()
         }
         teardownController()
@@ -199,13 +227,15 @@ final class CaptionPictureInPictureController: NSObject {
         possibleObservation = nil
         pipController?.delegate = nil
         pipController = nil
+        renderedContent = nil
+        displayLayer.flush()
         displayView.removeFromSuperview()
         videoCallViewController = nil
     }
 
     /// 更新画中画内容（仅在画中画激活时渲染）
     func update(original: String, translated: String?) {
-        lastContent = (original, translated)
+        lastContent = CaptionFrame(original: original, translated: translated)
         guard isActive else { return }
         render(original: original, translated: translated)
     }
@@ -217,6 +247,12 @@ final class CaptionPictureInPictureController: NSObject {
     }
 
     // MARK: - 渲染
+
+    private func renderLatestIfNeeded() {
+        let content = lastContent ?? CaptionFrame(original: "SubLingo", translated: nil)
+        guard renderedContent != content || displayLayer.status == .failed else { return }
+        render(original: content.original, translated: content.translated)
+    }
 
     private func render(original: String, translated: String?) {
         updateDisplayLayout(for: shape.renderSize)
@@ -239,6 +275,7 @@ final class CaptionPictureInPictureController: NSObject {
             attachmentMode: kCMAttachmentMode_ShouldPropagate
         )
         displayLayer.enqueue(sampleBuffer)
+        renderedContent = CaptionFrame(original: original, translated: translated)
     }
 
     /// 视频通话内容源由系统铺满窗口；样本缓冲内容源需要按视频宽高比在宿主视图内居中
@@ -347,13 +384,7 @@ extension CaptionPictureInPictureController: AVPictureInPictureControllerDelegat
     ) {
         Task { @MainActor [weak self, weak controller] in
             guard let self, let controller, self.pipController === controller else { return }
-            if self.prefersVideoCallSource {
-                self.prefersVideoCallSource = false
-                self.teardownController()
-                if !self.start() { self.finishStop(requestSystemStop: false) }
-            } else {
-                self.stop()
-            }
+            self.recoverFromStartFailure()
         }
     }
 }

@@ -11,6 +11,7 @@ struct LiveCaptionsView: View {
     @EnvironmentObject var speakerDiarization: SpeakerDiarizationService
     /// 横屏兜底判断：部分情况下窗口尺寸更新滞后，紧凑高度也视为横屏
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     let broadcastExtensionID = "com.example.sublingo.broadcast"
     let bottomAnchorID = "transcript-bottom"
@@ -41,6 +42,9 @@ struct LiveCaptionsView: View {
             .frame(maxWidth: isLandscape ? .infinity : 900, maxHeight: .infinity)
             .background(Color(.systemBackground).ignoresSafeArea())
             .driveCaptionReveal($captionReveal, text: viewModel.liveDisplayText, reduceMotion: reduceMotion)
+            .task(id: scenePhase) {
+                if scenePhase == .active { viewModel.preparePictureInPicture() }
+            }
             .onChange(of: settings.keepScreenOnWhileRecognizing) { _, _ in
                 viewModel.refreshIdleTimer()
             }

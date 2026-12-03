@@ -117,6 +117,7 @@ final class LiveSessionViewModel: ObservableObject {
 
     var pendingChunks: [PendingSpeechChunk] = []
     var segmentationTask: Task<Void, Never>?
+    var segmentationDeadlineTask: Task<Void, Never>?
     var isSegmentingPending = false
     /// 已落库的最近几段字幕，作为 AI 分段的上下文
     var recentSegmentContext: [String] = []

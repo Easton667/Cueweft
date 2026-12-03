@@ -40,9 +40,19 @@ extension LiveSessionViewModel {
         }
     }
 
+    func preparePictureInPicture() {
+        pipController.shape = settings.pipShape
+        pipController.prepare()
+    }
+
     private func startPictureInPicture() {
         pipController.shape = settings.pipShape
-        pipController.update(original: initialCaptionText, translated: nil)
+        if !isRecognitionPaused, liveDisplayText.isEmpty, let caption = segments.last {
+            let translation = settings.realtimeTranslationEnabled ? caption.displayTranslatedText : nil
+            pipController.update(original: caption.originalText, translated: translation)
+        } else {
+            pipController.update(original: initialCaptionText, translated: nil)
+        }
         _ = pipController.start()
     }
 
@@ -75,6 +85,7 @@ extension LiveSessionViewModel {
         sourceIdentifier = settings.sourceLanguageIdentifier
         targetIdentifier = settings.targetLanguageIdentifier
         sessionLocationName = nil
+        preparePictureInPicture()
         startLocationCapture()
     }
 
@@ -176,7 +187,7 @@ extension LiveSessionViewModel {
         if isLiveActivityActive {
             liveActivity.update(originalText: original, translatedText: visibleTranslation)
         }
-        if isPictureInPictureActive {
+        if pipController.isRequested {
             pipController.update(original: original, translated: visibleTranslation)
         }
     }
