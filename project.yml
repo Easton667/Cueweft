@@ -1,5 +1,6 @@
 name: SubLingo
 options:
+  minimumXcodeGenVersion: 2.46.0
   bundleIdPrefix: com.example
   deploymentTarget:
     iOS: "26.0"
@@ -16,7 +17,10 @@ settings:
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
-    from: 0.18.3
+    from: 0.18.5
+    # 仅开启说话人分离，避免引入语音合成资源和 NeMo 文本规范化引擎。
+    traits:
+      - Diarizer
 targets:
   SubLingo:
     type: application
