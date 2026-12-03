@@ -1,5 +1,4 @@
 import SwiftUI
-import Translation
 
 /// 根视图：实时字幕 / 历史 / 设置 三个页签（使用系统浮动液态玻璃 Tab 栏）
 struct RootTabView: View {
@@ -19,7 +18,7 @@ struct RootTabView: View {
                 SettingsView()
             }
         }
-        .translationTask(translationConfiguration) { session in
+        .translationTask(source: sourceLanguage, target: targetLanguage) { session in
             await viewModel.keepTranslationSessionAlive(session)
         }
         .onChange(of: scenePhase) { _, phase in
@@ -28,11 +27,11 @@ struct RootTabView: View {
         }
     }
 
-    private var translationConfiguration: TranslationSession.Configuration {
-        TranslationSession.Configuration(
-            source: Locale.Language(identifier: settings.sourceLanguageIdentifier),
-            target: Locale.Language(identifier: settings.targetLanguageIdentifier),
-            preferredStrategy: .lowLatency
-        )
+    private var sourceLanguage: Locale.Language {
+        Locale.Language(identifier: settings.sourceLanguageIdentifier)
+    }
+
+    private var targetLanguage: Locale.Language {
+        Locale.Language(identifier: settings.targetLanguageIdentifier)
     }
 }
