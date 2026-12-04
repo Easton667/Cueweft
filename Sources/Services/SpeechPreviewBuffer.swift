@@ -10,8 +10,14 @@ struct SpeechPreviewBuffer {
         let text: String
 
         func clipped(to range: CMTimeRange) -> Fragment? {
-            guard let slice = result.rangeOfAudioTimeRangeAttributes(intersecting: range) else { return nil }
-            let text = String(result.text[slice].characters).trimmingCharacters(in: .whitespacesAndNewlines)
+            let transcription = result.text
+            let runs = transcription.runs.filter {
+                guard let audioRange = $0[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] else { return false }
+                return audioRange.start < range.end && audioRange.end > range.start
+            }
+            guard let first = runs.first, let last = runs.last else { return nil }
+            let slice = first.range.lowerBound..<last.range.upperBound
+            let text = String(transcription[slice].characters).trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : Fragment(result: result, range: range, text: text)
         }
     }
