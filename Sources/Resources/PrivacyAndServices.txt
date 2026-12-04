@@ -14,4 +14,4 @@
 
 反馈
 提交 GitHub 问题时，请先移除 API Key、私人字幕和其他个人信息。
-https://github.com/Easton667/SubLingo/issues
+https://github.com/Easton667/Cueweft/issues

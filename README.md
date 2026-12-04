@@ -1,6 +1,6 @@
 # Cueweft
 
-[![CI](https://github.com/Easton667/SubLingo/actions/workflows/build.yml/badge.svg)](https://github.com/Easton667/SubLingo/actions/workflows/build.yml)
+[![CI](https://github.com/Easton667/Cueweft/actions/workflows/build.yml/badge.svg)](https://github.com/Easton667/Cueweft/actions/workflows/build.yml)
 
 Cueweft 是 iOS / iPadOS 实时字幕与翻译应用。它通过麦克风或 ReplayKit 接收音频，使用 Apple Speech 和 Translation 在设备端生成字幕与译文，并可通过画中画或灵动岛显示。可选功能包括设备端说话人分组和 AI 会话摘要。项目源码采用 MIT 许可证。
 
@@ -12,9 +12,9 @@ Cueweft 是 iOS / iPadOS 实时字幕与翻译应用。它通过麦克风或 Rep
 - 灵动岛 / 锁屏字幕：录制中可随时手动开启（默认不自动开启），按句 + 约每秒一次的部分结果同步
 - 画中画字幕：点击画中画按钮把最新字幕送入系统 PiP 窗口（需用户手动触发，系统不允许启动即进入画中画）
 - AI 引擎自动选择：首次启动检测设备能力——支持 Apple Intelligence（iOS 26+）则推荐苹果设备端大模型；不可用则引导配置自定义 OpenAI 兼容 API；后期随时在设置中切换
-- 会话 AI 摘要 + 译文润色（长按字幕行）
+- 历史会话可生成 AI 摘要，并支持整段翻译、划词翻译和 TXT 导出。长按字幕可选文，也可在选择页润色译文。
 - 设备端识别：语音识别使用 iOS 26 SpeechAnalyzer，全程在本机运行、音频不上传；翻译在设备端完成（需已安装语言包）
-- 16 种语言可选，语言对自由组合
+- 可选源语言和目标语言，实际支持范围由设备上的 Apple Speech 和 Translation 决定。
 - 会话记录：自动保存 JSON，可回看、左滑删除、纯文本分享导出
 - iPad 适配：支持分屏 / 台前调度自由调节窗口，宽屏内容居中布局
 - 原生体验：SwiftUI + SF Symbols，深色模式、动态字体、VoiceOver，API Key 存系统钥匙串
@@ -23,15 +23,15 @@ Cueweft 是 iOS / iPadOS 实时字幕与翻译应用。它通过麦克风或 Rep
 
 | 项目 | 要求 |
 |---|---|
-| 系统 | iOS 26.0+（AI 功能需设备支持 Apple Intelligence） |
+| 系统 | iOS / iPadOS 26.0+。苹果智能模式需要设备支持并启用 Apple Intelligence。 |
 | 开发环境 | macOS + Xcode 26/27（苹果智能路径需 Xcode 26+ 编译） |
-| 运行 | 真机（模拟器无麦克风输入，广播扩展也需真机调试） |
-| 签名 | 真机签名需要能为新版 App ID 启用 App Groups 的 Apple Developer 团队 |
+| 运行 | 共享音频和画中画在签名后的 iPhone 或 iPad 上验证。 |
+| 签名 | 真机签名需要能为 Cueweft 的 App ID 启用 App Groups 的 Apple Developer 团队 |
 
 ## 技术架构
 
 ```
-SubLingo/
+Cueweft/
 ├── project.yml                     # XcodeGen：主 App + Widget 扩展 + 广播扩展
 ├── Broadcast/                      # ReplayKit 广播上传扩展（系统音频捕获）
 │   ├── SampleHandler.swift         # 捕获 .audioApp/.audioMic 采样，转 44.1k/16bit/单声道
@@ -71,7 +71,7 @@ SubLingo/
 
 ## 快速开始
 
-### 方式一：XcodeGen（推荐）
+### 生成 Xcode 工程
 
 ```bash
 brew install xcodegen            # 如未安装
@@ -79,16 +79,9 @@ xcodegen generate                # 生成主 App + 两个扩展 target
 open Cueweft.xcodeproj
 ```
 
-### 方式二：手动创建
-
-1. Xcode → New Project → iOS App（SwiftUI，`Cueweft`，最低 26.0）
-2. 将 `Sources` 拖入主 target，将 `Sources/Shared/` 同时加入扩展 target
-3. 新建 Widget Extension target（勾选 Live Activities）与 Broadcast Upload Extension target，分别用 `Widget/`、`Broadcast/` 目录
-4. 主 target Info.plist 合并 `Sources/Resources/Info.plist` 键（麦克风/语音识别用途、`UIBackgroundModes=audio`、`NSSupportsLiveActivities`、`UIApplicationSceneManifest`、`UIRequiresFullScreen=false`）
-
 ### 真机运行
 
-1. Signing & Capabilities 选择 Team（免费账号即可）
+1. 根据下文的「真机签名」配置三个目标，在 Signing & Capabilities 中选择支持 App Groups 的团队。
 2. 首次启动会弹出 AI 引擎选择；随后授权麦克风（首次使用某语言时可能需要下载识别模型）
 3. 系统音频模式：点击字幕页下方广播按钮 → 系统弹窗选择「Cueweft 广播」并开始直播，再播放需要字幕的音频；结束时点击 App 内红色停止按钮，在弹出的系统共享控件中结束共享（或从控制中心停止录屏），App 检测到音频流断开后会自动保存记录并收尾
 
@@ -102,9 +95,9 @@ open Cueweft.xcodeproj
 
 ## 已知限制（iOS 平台约束）
 
-- iOS 沙盒不允许 App 悬浮在其他应用上显示字幕；系统级方案是 设置 → 辅助功能 → 实时字幕
+- 跨 App 查看字幕使用系统画中画，支持情况由设备和系统决定。
 - 系统共享音频通过 ReplayKit 广播扩展捕获，必须由用户在系统弹窗确认；App 使用静音音频保持后台运行以持续接收广播
-- 画中画字幕需用户手动点击进入；灵动岛按句更新，不支持逐字刷新
+- 系统允许后可从字幕页开启画中画。灵动岛会节流同步字幕。
 - 设备端语音识别语言由 SpeechTranscriber 支持列表决定，首次使用需下载模型；翻译要求设备已安装对应语言包
 - 苹果智能要求兼容设备并启用 Apple Intelligence。可在设置中选择自定义 AI API，也可以关闭 AI 增强。
 
