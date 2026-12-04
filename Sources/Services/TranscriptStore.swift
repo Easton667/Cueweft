@@ -89,10 +89,27 @@ final class TranscriptStore: ObservableObject {
         sessions = urls
             .filter { $0.pathExtension == "json" }
             .compactMap { url in
-                guard let data = try? Data(contentsOf: url) else { return nil }
-                return try? decoder.decode(TranscriptSession.self, from: data)
+                guard let data = try? Data(contentsOf: url),
+                      let session = try? decoder.decode(TranscriptSession.self, from: data) else { return nil }
+                removeLegacyLocation(from: data, at: url)
+                return session
             }
             .sorted { $0.startedAt > $1.startedAt }
+    }
+
+    /// 旧版曾把地图结果存作标题。清除这个字段，保留字幕和其他会话数据。
+    private func removeLegacyLocation(from data: Data, at url: URL) {
+        guard data.range(of: Data("\"locationName\"".utf8)) != nil else { return }
+        diskQueue.async { [logger] in
+            do {
+                guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      json.removeValue(forKey: "locationName") != nil else { return }
+                let sanitized = try JSONSerialization.data(withJSONObject: json)
+                try sanitized.write(to: url, options: .atomic)
+            } catch {
+                logger.error("清理旧版地点字段失败：\(error.localizedDescription)")
+            }
+        }
     }
 
     private func fileURL(for session: TranscriptSession) -> URL {

@@ -149,10 +149,6 @@ struct TranscriptListView: View {
         case .time:
             return session.startedAt.formatted(date: .abbreviated, time: .shortened)
         case .snippet:
-            // 优先显示录制地点；无定位权限或定位失败时回退首句字幕
-            if let location = session.locationName, !location.isEmpty {
-                return location
-            }
             if let first = session.segments.first?.originalText, !first.isEmpty {
                 return String(first.prefix(24))
             }

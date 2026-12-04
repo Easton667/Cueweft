@@ -14,11 +14,10 @@ struct LiveCaptionsView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     let broadcastExtensionID = "com.example.sublingo.broadcast"
-    let bottomAnchorID = "transcript-bottom"
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State var captionReveal = LiveCaptionReveal()
-    @State var automaticFollowTask: Task<Void, Never>?
+    @State var transcriptPosition = ScrollPosition(idType: UUID.self)
     @State var scrollLock: CaptionScrollLock = .off
     @State var isTranscriptUserScrolling = false
     @State var isScrollLockHandleVisible = false
@@ -55,7 +54,6 @@ struct LiveCaptionsView: View {
                 viewModel.refreshPictureInPicture()
             }
             .onDisappear {
-                automaticFollowTask?.cancel()
                 resetScrollLockPresentation()
             }
             .sheet(item: $wordLookupRequest) { request in

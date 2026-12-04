@@ -1,8 +1,8 @@
 # SubLingo（译幕）
 
-[![CI](https://github.com/chengxuanawa/LiveSubtitleTranslator/actions/workflows/build.yml/badge.svg)](https://github.com/chengxuanawa/LiveSubtitleTranslator/actions/workflows/build.yml)
+[![CI](https://github.com/Easton667/SubLingo/actions/workflows/build.yml/badge.svg)](https://github.com/Easton667/SubLingo/actions/workflows/build.yml)
 
-一款完全基于 Apple 原生框架的 iOS 实时字幕 + 翻译 + AI 增强应用。支持两种音频来源：麦克风直录、或通过 **ReplayKit 屏幕录制广播扩展捕获系统音频**（可转写其他 App 播放的视频/播客）。识别用 Speech 框架，翻译用 Translation 框架，AI 增强在支持 Apple Intelligence 的设备上直连设备端大模型（Foundation Models），灵动岛 / 锁屏同步字幕。无第三方依赖，MIT 协议，适合作为二次开发基座。
+一款 iOS 实时字幕与翻译应用，支持麦克风和 ReplayKit 系统共享音频。转写和翻译使用 Apple Speech 与 Translation。可选功能还包括本地说话人标注、AI 摘要、灵动岛和画中画字幕。说话人标注依赖 FluidAudio，项目源码采用 MIT 许可证。
 
 ## 功能特性
 
@@ -84,17 +84,17 @@ open SubLingo.xcodeproj
 1. Xcode → New Project → iOS App（SwiftUI，`SubLingo`，最低 26.0）
 2. 将 `Sources` 拖入主 target，将 `Sources/Shared/` 同时加入扩展 target
 3. 新建 Widget Extension target（勾选 Live Activities）与 Broadcast Upload Extension target，分别用 `Widget/`、`Broadcast/` 目录
-4. 主 target Info.plist 合并 `Sources/Resources/Info.plist` 键（麦克风/语音识别/定位用途、`UIBackgroundModes=audio`、`NSSupportsLiveActivities`、`UIApplicationSceneManifest`、`UIRequiresFullScreen=false`）
+4. 主 target Info.plist 合并 `Sources/Resources/Info.plist` 键（麦克风/语音识别用途、`UIBackgroundModes=audio`、`NSSupportsLiveActivities`、`UIApplicationSceneManifest`、`UIRequiresFullScreen=false`）
 
 ### 真机运行
 
 1. Signing & Capabilities 选择 Team（免费账号即可）
-2. 首次启动会弹出 AI 引擎选择；随后授权麦克风（首次使用某语言时会下载识别模型；选择「位置」标题时另需定位权限）
+2. 首次启动会弹出 AI 引擎选择；随后授权麦克风（首次使用某语言时可能需要下载识别模型）
 3. 系统音频模式：点击字幕页下方广播按钮 → 系统弹窗选择「SubLingo 广播」并开始直播，再播放需要字幕的音频；结束时点击 App 内红色停止按钮，在弹出的系统共享控件中结束共享（或从控制中心停止录屏），App 检测到音频流断开后会自动保存记录并收尾
 
 ## 二次开发指引
 
-- **替换识别引擎**：实现 `SpeechRecognizing`（默认已提供外部音频的空实现，可按需实现 `startExternalAudio` / `appendExternalBuffer`）
+- **替换识别引擎**：实现 `SpeechRecognizing`，包含麦克风和外部音频入口 `startExternalAudio` / `appendExternalBuffer`
 - **替换翻译引擎**：实现 `TextTranslating`
 - **替换 AI 引擎**：实现 `TextAIProviding`
 - **系统音频流协议**：见 `AudioStreamProtocol`，分包为「4 字节大端长度 + PCM(Int16 mono 44.1k)」
@@ -106,17 +106,20 @@ open SubLingo.xcodeproj
 - 系统共享音频通过 ReplayKit 广播扩展捕获，必须由用户在系统弹窗确认；App 使用静音音频保持后台运行以持续接收广播
 - 画中画字幕需用户手动点击进入；灵动岛按句更新，不支持逐字刷新
 - 设备端语音识别语言由 SpeechTranscriber 支持列表决定，首次使用需下载模型；翻译要求设备已安装对应语言包
-- 苹果智能仅限 iOS 26+ 且已开启 Apple Intelligence 的设备；不满足时自动降级为自定义 API 或关闭 AI
+- 苹果智能要求兼容设备并启用 Apple Intelligence。可在设置中选择自定义 AI API，也可以关闭 AI 增强。
 
 ## 隐私说明
 
-- 语音识别（SpeechAnalyzer）与翻译均在设备端运行，音频不上传；录制地点仅保存在本机记录中
-- 系统共享音频仅在设备本地进程间传输（localhost TCP），不经过网络
-- 苹果智能（Foundation Models）在设备端运行；自定义 API Key 存系统钥匙串；会话记录仅存本机
+会话默认保存在设备上，可由用户删除或分享。使用自定义 AI 时，用户可以授权将相关字幕文本发送到自己配置的服务地址。在线词典由用户主动发起查询。详情见 [隐私与数据使用](Sources/Resources/PrivacyAndServices.txt)。
 
 ## CI
 
-GitHub Actions 使用官方 `xcode-27` 镜像（macOS 27 + Xcode 27）编译验证，并产出**未签名 IPA** 作为构建制品（Artifacts 下载）。未签名 IPA 需 Sideloadly / AltStore 自签后安装。
+GitHub Actions 使用 `xcode-27` 编译并检查包内的许可和隐私文件，每次生成两份未签名构建制品。
+
+- `SubLingo-unsigned.ipa` 使用 Release 配置。
+- `SubLingo-diagnostics-unsigned.ipa` 使用 Diagnostics 配置，包含「设置 → 调试工具」和性能采样。
+
+构建制品用于开发验证。面向用户的分发须通过适用的 Apple 授权渠道。
 
 ## 参考
 
@@ -132,4 +135,6 @@ GitHub Actions 使用官方 `xcode-27` 镜像（macOS 27 + Xcode 27）编译验�
 
 ## 协议
 
-MIT，见 [LICENSE](LICENSE)。
+项目源码采用 [MIT 许可证](LICENSE)。编译包随附 [开源许可证与第三方声明](Sources/Resources/OpenSourceNotices.txt)，App 内可在「设置 → 许可与隐私」查看。
+
+二次分发时应保留项目版权和许可证，并按实际包含的组件、模型与素材保留各自的许可与署名。第三方服务由其条款约束。公开发布前应确认目标地区的产品名称与标志使用权，并核对 [Apple 分发条款](https://developer.apple.com/support/terms/)。

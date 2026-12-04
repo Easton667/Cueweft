@@ -8,9 +8,20 @@ on:
 
 jobs:
   build-ios:
-    name: Build (iOS, Xcode 27)
+    name: Build (${{ matrix.configuration }}, Xcode 27)
     # GitHub 官方 Xcode 27 专用镜像（macOS 27 + Xcode 27 工具链，arm64）
     runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - configuration: Release
+            archive: SubLingo-unsigned
+          - configuration: Diagnostics
+            archive: SubLingo-diagnostics-unsigned
+    env:
+      BUILD_CONFIGURATION: ${{ matrix.configuration }}
+      IPA_FILENAME: ${{ matrix.archive }}.ipa
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -24,6 +35,7 @@ jobs:
           xcodegen generate
 
       - name: Build (Simulator, 编译验证)
+        if: matrix.configuration == 'Release'
         run: |
           xcodebuild build \
             -project SubLingo.xcodeproj \
@@ -40,39 +52,52 @@ jobs:
             -scheme SubLingo \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -configuration Release \
+            -configuration "$BUILD_CONFIGURATION" \
             -derivedDataPath build/DerivedData-Device \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      # 产物校验：防止 Info.plist 被 GENERATE_INFOPLIST_FILE 覆盖导致缺权限描述 / NSExtension
-      - name: Verify app bundle (Info.plist sanity)
+      # 校验手写权限声明、扩展配置和分发材料均已打包
+      - name: Verify app bundle and legal notices
         run: |
-          APP="build/DerivedData-Device/Build/Products/Release-iphoneos/SubLingo.app"
+          APP="build/DerivedData-Device/Build/Products/${BUILD_CONFIGURATION}-iphoneos/SubLingo.app"
           plutil -extract NSMicrophoneUsageDescription raw "$APP/Info.plist" > /dev/null
           plutil -extract NSSpeechRecognitionUsageDescription raw "$APP/Info.plist" > /dev/null
-          plutil -extract NSLocationWhenInUseUsageDescription raw "$APP/Info.plist" > /dev/null
           plutil -extract NSSupportsLiveActivities raw "$APP/Info.plist" > /dev/null
           plutil -extract UIBackgroundModes.0 raw "$APP/Info.plist" > /dev/null
           plutil -extract UIApplicationSceneManifest.UIApplicationSupportsMultipleScenes raw "$APP/Info.plist" > /dev/null
           plutil -extract NSExtension.NSExtensionPointIdentifier raw "$APP/PlugIns/SubLingoWidget.appex/Info.plist" > /dev/null
           plutil -extract NSExtension.NSExtensionPointIdentifier raw "$APP/PlugIns/SubLingoBroadcast.appex/Info.plist" > /dev/null
-          echo "Info.plist sanity check passed"
+          cmp Sources/Resources/OpenSourceNotices.txt "$APP/OpenSourceNotices.txt"
+          cmp Sources/Resources/PrivacyAndServices.txt "$APP/PrivacyAndServices.txt"
+          plutil -lint "$APP/PrivacyInfo.xcprivacy"
+          test "$(plutil -extract NSPrivacyAccessedAPITypes.0.NSPrivacyAccessedAPITypeReasons.0 raw "$APP/PrivacyInfo.xcprivacy")" = "CA92.1"
+
+      - name: Verify diagnostics build variant
+        run: |
+          APP="build/DerivedData-Device/Build/Products/${BUILD_CONFIGURATION}-iphoneos/SubLingo.app"
+          python3 - "$APP/SubLingo" "$BUILD_CONFIGURATION" <<'PYTHON'
+          import sys
+          from pathlib import Path
+          has_diagnostics = b"DiagnosticsView" in Path(sys.argv[1]).read_bytes()
+          if has_diagnostics != (sys.argv[2] == "Diagnostics"):
+              raise SystemExit(f"Unexpected diagnostics availability for {sys.argv[2]}")
+          PYTHON
 
       - name: Package unsigned IPA
         run: |
-          APP_PATH=$(find build/DerivedData-Device/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          APP_PATH="build/DerivedData-Device/Build/Products/${BUILD_CONFIGURATION}-iphoneos/SubLingo.app"
           echo "App: $APP_PATH"
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
           cd build
-          zip -qry SubLingo-unsigned.ipa Payload
-          ls -lh SubLingo-unsigned.ipa
+          zip -qry "$IPA_FILENAME" Payload
+          ls -lh "$IPA_FILENAME"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v7
         with:
-          name: SubLingo-unsigned-ipa
-          path: build/SubLingo-unsigned.ipa
+          name: ${{ matrix.archive }}-ipa
+          path: build/${{ env.IPA_FILENAME }}
           if-no-files-found: error

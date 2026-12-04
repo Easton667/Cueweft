@@ -29,7 +29,7 @@ final class AIService: ObservableObject {
         case .apple:
             return Self.appleIntelligenceAvailable
         case .api:
-            return settings.isAPIConfigured
+            return settings.hasAIAPIConsent
         case .auto, .off:
             return false
         }
@@ -42,8 +42,10 @@ final class AIService: ObservableObject {
             return "苹果智能（设备端）"
         case .apple:
             return "苹果智能（不可用）"
-        case .api where settings.isAPIConfigured:
+        case .api where settings.hasAIAPIConsent:
             return "自定义 AI API"
+        case .api where settings.isAPIConfigured:
+            return "自定义 AI API（待授权）"
         case .api:
             return "自定义 AI API（未配置）"
         case .auto, .off:
@@ -112,12 +114,17 @@ final class AIService: ObservableObject {
         case .apple:
             return Self.appleIntelligenceAvailable ? appleProvider : nil
         case .api:
-            guard settings.isAPIConfigured else { return nil }
+            guard settings.hasAIAPIConsent else { return nil }
+            let endpoint = settings.normalizedAIAPIEndpoint
             return OpenAICompatibleProvider(config: .init(
-                endpoint: settings.aiAPIEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+                endpoint: endpoint,
                 apiKey: settings.apiKey,
                 model: settings.aiAPIModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            ))
+            )) { [weak self] in
+                guard let self else { return false }
+                return self.resolvedMode == .api && self.settings.hasAIAPIConsent
+                    && self.settings.normalizedAIAPIEndpoint == endpoint
+            }
         case .auto, .off:
             return nil
         }

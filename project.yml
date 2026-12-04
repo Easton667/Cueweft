@@ -5,6 +5,10 @@ options:
   deploymentTarget:
     iOS: "26.0"
   createIntermediateGroups: true
+configs:
+  Debug: debug
+  Release: release
+  Diagnostics: release
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -17,7 +21,7 @@ settings:
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
-    from: 0.18.5
+    exactVersion: "0.18.5"
     # 仅开启说话人分离，避免引入语音合成资源和 NeMo 文本规范化引擎。
     traits:
       - Diarizer
@@ -31,6 +35,15 @@ targets:
       - path: Sources
         excludes:
           - "Resources/Info.plist"
+          - "Resources/OpenSourceNotices.txt"
+          - "Resources/PrivacyAndServices.txt"
+          - "Resources/PrivacyInfo.xcprivacy"
+      - path: Sources/Resources/OpenSourceNotices.txt
+        buildPhase: resources
+      - path: Sources/Resources/PrivacyAndServices.txt
+        buildPhase: resources
+      - path: Sources/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.sublingo
@@ -38,6 +51,9 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+      configs:
+        Diagnostics:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SUBLINGO_DIAGNOSTICS"
     dependencies:
       - target: SubLingoWidget
         embed: true

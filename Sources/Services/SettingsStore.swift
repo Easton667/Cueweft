@@ -30,7 +30,8 @@ final class SettingsStore: ObservableObject {
 
     /// 摘要、润色、查词及说话人姓名识别共用的 AI 设置
     @AppStorage("aiProviderModeRaw") private var aiProviderModeRaw = AIProviderMode.auto.rawValue
-    @AppStorage("aiAPIEndpoint") var aiAPIEndpoint = ""
+    @AppStorage("aiAPIEndpoint") private var aiAPIEndpointRaw = ""
+    @AppStorage("aiAPIConsentEndpoint") private var aiAPIConsentEndpoint = ""
     @AppStorage("aiAPIModel") var aiAPIModel = ""
     @AppStorage("hasCompletedSetup") var hasCompletedSetup = false
 
@@ -86,8 +87,25 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    var isAPIConfigured: Bool {
-        !aiAPIEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    var aiAPIEndpoint: String {
+        get { aiAPIEndpointRaw }
+        set {
+            let previous = aiAPIEndpointRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            aiAPIEndpointRaw = newValue
+            if previous != normalizedAIAPIEndpoint { aiAPIConsentEndpoint = "" }
+        }
+    }
+
+    var normalizedAIAPIEndpoint: String {
+        aiAPIEndpointRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isAPIConfigured: Bool { !normalizedAIAPIEndpoint.isEmpty }
+
+    /// 授权绑定到具体地址，原先配置过的用户也需要确认后才发送字幕。
+    var hasAIAPIConsent: Bool {
+        get { isAPIConfigured && aiAPIConsentEndpoint == normalizedAIAPIEndpoint }
+        set { aiAPIConsentEndpoint = newValue ? normalizedAIAPIEndpoint : "" }
     }
 
     var apiKey: String { KeychainStore.read() ?? "" }

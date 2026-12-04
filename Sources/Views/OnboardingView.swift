@@ -17,6 +17,7 @@ struct OnboardingView: View {
     @State private var endpoint = ""
     @State private var model = ""
     @State private var apiKey = ""
+    @State private var allowsSendingCaptions = false
 
     var body: some View {
         NavigationStack {
@@ -47,10 +48,12 @@ struct OnboardingView: View {
                         TextField("模型名称（如 gpt-4o-mini）", text: $model)
                             .autocorrectionDisabled()
                         SecureField("API Key（可选）", text: $apiKey)
+                        Toggle("同意向该地址发送字幕文本", isOn: $allowsSendingCaptions)
+                            .disabled(trimmed(endpoint).isEmpty)
                     } header: {
                         Text("API 配置")
                     } footer: {
-                        Text("兼容 OpenAI Chat Completions 协议的服务均可使用（OpenAI、DeepSeek、Ollama 本地服务等）。Key 将保存在系统钥匙串中。")
+                        Text("断句、摘要、润色、查词和姓名推断会把相关字幕文本发送到你填写的地址。服务方的条款和隐私政策适用，API Key 保存在钥匙串。")
                     }
                 }
             }
@@ -60,9 +63,10 @@ struct OnboardingView: View {
                     Button("完成") {
                         commit()
                     }
-                    .disabled(choice == .api && trimmed(endpoint).isEmpty)
+                    .disabled(choice == .api && (trimmed(endpoint).isEmpty || !allowsSendingCaptions))
                 }
             }
+            .onChange(of: endpoint) { _, _ in allowsSendingCaptions = false }
             .onAppear {
                 choice = AIService.appleIntelligenceAvailable ? .apple : .api
                 endpoint = settings.aiAPIEndpoint
@@ -121,7 +125,7 @@ struct OnboardingView: View {
         if choice == .apple, !AIService.appleIntelligenceAvailable {
             return "当前设备不可用苹果智能：\(AIService.appleIntelligenceUnavailableReason ?? "设备或系统不支持")。建议选择自定义 API 或关闭。"
         }
-        return "苹果智能用于会话摘要与译文润色（iOS 26+ 且设备支持）；基础字幕与翻译始终可用。可稍后在「设置 → AI 功能」中更改。"
+        return "苹果智能用于会话摘要与译文润色（iOS 26+ 且设备支持）；基础字幕与翻译始终可用。可稍后在「设置 → 记录与 AI」中更改。"
     }
 
     // MARK: - 提交
@@ -133,6 +137,7 @@ struct OnboardingView: View {
         case .off: settings.aiProviderMode = .off
         }
         settings.aiAPIEndpoint = trimmed(endpoint)
+        settings.hasAIAPIConsent = choice == .api && allowsSendingCaptions
         settings.aiAPIModel = trimmed(model)
         settings.setAPIKey(apiKey)
         settings.hasCompletedSetup = true

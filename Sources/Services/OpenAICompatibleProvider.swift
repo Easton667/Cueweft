@@ -11,9 +11,11 @@ final class OpenAICompatibleProvider: TextAIProviding {
     }
 
     private let config: Config
+    private let canSendCaptions: @MainActor () -> Bool
 
-    init(config: Config) {
+    init(config: Config, canSendCaptions: @escaping @MainActor () -> Bool) {
         self.config = config
+        self.canSendCaptions = canSendCaptions
     }
 
     func summarize(_ text: String) async throws -> String? {
@@ -100,12 +102,25 @@ final class OpenAICompatibleProvider: TextAIProviding {
         )
         request.httpBody = try JSONEncoder().encode(body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        guard canSendCaptions() else { throw URLError(.cancelled) }
+        let (data, response) = try await URLSession.shared.data(for: request, delegate: APIRequestDelegate())
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
         let decoded = try JSONDecoder().decode(ChatResponseBody.self, from: data)
         let content = decoded.choices.first?.message.content.trimmingCharacters(in: .whitespacesAndNewlines)
         return (content?.isEmpty ?? true) ? nil : content
+    }
+}
+/// 授权绑定到用户填写的地址，每次请求直接使用该地址。
+private final class APIRequestDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }

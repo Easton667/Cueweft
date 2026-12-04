@@ -33,7 +33,7 @@ struct ScrollLockAdjustment {
 
 extension LiveCaptionsView {
     var canFollowLatestCaption: Bool {
-        scrollLock == .off && !isTranscriptUserScrolling
+        viewModel.state == .listening && scrollLock == .off && !isTranscriptUserScrolling
             && !isScrollLockHandleVisible && lockTimeAdjustment == nil
     }
 
@@ -58,9 +58,8 @@ extension LiveCaptionsView {
         }
     }
 
-    func unlockWhenUserReachesBottom(from previousDistance: CGFloat, to distance: CGFloat) {
-        guard scrollLock != .off, isTranscriptUserScrolling, lockTimeAdjustment == nil,
-              previousDistance >= 16, distance < 16 else { return }
+    func unlockWhenUserReachesBottom() {
+        guard scrollLock != .off, isTranscriptUserScrolling, lockTimeAdjustment == nil else { return }
         withAnimation(.easeOut(duration: 0.16)) {
             scrollLock = .off
         }
@@ -77,7 +76,7 @@ extension LiveCaptionsView {
         scrollLock = .off
     }
 
-    func finishScrollLockAtDeadline(_ proxy: ScrollViewProxy) async {
+    func finishScrollLockAtDeadline() async {
         guard case let .timed(deadline) = scrollLock else { return }
         let remaining = ContinuousClock().now.duration(to: deadline)
         if remaining > .zero { try? await Task.sleep(for: remaining) }
@@ -85,18 +84,16 @@ extension LiveCaptionsView {
         withAnimation(.easeOut(duration: 0.16)) {
             scrollLock = .off
         }
-        guard !isTranscriptUserScrolling, lockTimeAdjustment == nil else { return }
-        resumeFollowingAfterLock(proxy)
     }
 
-    func autoScrollLockControl(_ proxy: ScrollViewProxy) -> some View {
+    var autoScrollLockControl: some View {
         VStack(spacing: 4) {
             if isScrollLockHandleVisible || lockTimeAdjustment != nil {
                 scrollLockWave
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
             }
             if scrollLock != .off {
-                scrollLockIndicator(proxy)
+                scrollLockIndicator
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
             }
         }
@@ -210,13 +207,12 @@ extension LiveCaptionsView {
             .fixedSize()
     }
 
-    private func scrollLockIndicator(_ proxy: ScrollViewProxy) -> some View {
+    private var scrollLockIndicator: some View {
         Button {
             withAnimation(.easeOut(duration: 0.16)) {
                 resetScrollLock()
             }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            resumeFollowingAfterLock(proxy)
         } label: {
             Group {
                 switch scrollLock {
@@ -253,14 +249,6 @@ extension LiveCaptionsView {
         }
         .buttonStyle(.plain)
         .accessibilityHint("恢复跟随最新字幕")
-    }
-
-    private func resumeFollowingAfterLock(_ proxy: ScrollViewProxy) {
-        // 等锁定状态更新完成，再用同一入口滚到底部。
-        Task { @MainActor in
-            await Task.yield()
-            scrollToBottom(proxy, animation: .spring(response: 0.55, dampingFraction: 0.82))
-        }
     }
 }
 

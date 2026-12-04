@@ -18,9 +18,23 @@ struct SettingsView: View {
                 speakerSection
                 floatingCaptionSection
                 historyAndAISection
+                Section {
+                    #if SUBLINGO_DIAGNOSTICS
+                    NavigationLink {
+                        DiagnosticsView(viewModel: viewModel)
+                    } label: {
+                        Label("调试工具", systemImage: "waveform.path.ecg")
+                    }
+                    #endif
+                    NavigationLink {
+                        ProjectNoticesView()
+                    } label: {
+                        Label("许可与隐私", systemImage: "doc.text")
+                    }
+                }
                 settingsFooter
             }
-            .softTopEdgeEffect()
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
@@ -221,6 +235,11 @@ struct SettingsView: View {
             .onChange(of: apiKeyInput) { _, newValue in
                 settings.setAPIKey(newValue)
             }
+        Toggle("同意向该地址发送字幕文本", isOn: $settings.hasAIAPIConsent)
+            .disabled(!settings.isAPIConfigured)
+        Text("断句、摘要、润色、查词和姓名推断会把相关字幕文本发送到你填写的地址。服务方的条款和隐私政策适用。")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
     }
 
     private var settingsFooter: some View {
@@ -229,7 +248,7 @@ struct SettingsView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
-            if let profileURL = URL(string: "https://github.com/chengxuanawa") {
+            if let profileURL = URL(string: "https://github.com/Easton667") {
                 Link(destination: profileURL) {
                     Image(decorative: "GitHubMark")
                         .resizable()

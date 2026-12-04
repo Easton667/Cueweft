@@ -16,6 +16,7 @@ struct WordLookupCard: View {
 
     @State private var result: WordLookupResult?
     @State private var isLoading = true
+    @State private var requestsOnlineLookup = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -49,9 +50,12 @@ struct WordLookupCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
-                Text(result.source)
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                attribution(for: result)
+            } else if !requestsOnlineLookup, WordLookupService.canLookUpOnline(request.word) {
+                Button("使用在线词典") { requestsOnlineLookup = true }
+                Text("仅将这个单词发送给 Free Dictionary API。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             } else {
                 Text("暂时无法获取结果。可以长按句子拷贝后用系统词典查询。")
                     .font(.subheadline)
@@ -63,10 +67,35 @@ struct WordLookupCard: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: request.id) {
+            requestsOnlineLookup = false
             isLoading = true
             result = await WordLookupService(aiService: aiService)
-                .lookup(word: request.word, sentence: request.sentence)
+                .lookupUsingAI(word: request.word, sentence: request.sentence)
             isLoading = false
         }
+        .task(id: requestsOnlineLookup) {
+            guard requestsOnlineLookup else { return }
+            isLoading = true
+            result = await WordLookupService.lookupOnline(word: request.word)
+            isLoading = false
+        }
+    }
+
+    private func attribution(for result: WordLookupResult) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let url = result.sourceURL {
+                Link(result.source, destination: url)
+            } else {
+                Text(result.source).foregroundStyle(.secondary)
+            }
+            if let name = result.licenseName {
+                if let url = result.licenseURL {
+                    Link(name, destination: url)
+                } else {
+                    Text(name).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .font(.caption)
     }
 }

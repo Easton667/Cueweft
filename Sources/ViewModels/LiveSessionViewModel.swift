@@ -74,7 +74,6 @@ final class LiveSessionViewModel: ObservableObject {
     let liveActivity: LiveActivityService
     let systemAudioServer: SystemAudioStreamServer
     let aiService: AIService
-    let locationService = LocationService()
     let keepAlive = SilentAudioKeepAlive()
     let pipController = CaptionPictureInPictureController()
     /// 实验性说话人分离（设置中开启后生效）
@@ -93,9 +92,6 @@ final class LiveSessionViewModel: ObservableObject {
     var latestPartialText = ""
     var lastPartialPublish = Date.distantPast
     var partialThrottleTask: Task<Void, Never>?
-    /// 本次录制的地点名（定位完成后写入，用于「位置」标题）
-    var sessionLocationName: String?
-    var locationTask: Task<Void, Never>?
 
     /// 广播开始时 App 在后台，画中画自动启动被推迟到回到前台
     var pendingAutoPiPStart = false

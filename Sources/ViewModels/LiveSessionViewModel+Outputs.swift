@@ -78,30 +78,13 @@ extension LiveSessionViewModel {
         isPictureInPictureActive = false
     }
 
-    /// 每次开始录制时重置会话标识、计时与地点
+    /// 每次开始录制时重置会话标识与计时
     func startNewSessionContext() {
         sessionID = UUID()
         sessionStart = Date()
         sourceIdentifier = settings.sourceLanguageIdentifier
         targetIdentifier = settings.targetLanguageIdentifier
-        sessionLocationName = nil
         preparePictureInPicture()
-        startLocationCapture()
-    }
-
-    /// 定位仅用于「位置」标题；未选择该标题时不请求权限
-    private func startLocationCapture() {
-        locationTask?.cancel()
-        guard settings.recordTitleStyle == .snippet else { return }
-        let currentSessionID = sessionID
-        locationTask = Task { [weak self] in
-            guard let self else { return }
-            let placeName = await self.locationService.currentPlaceName()
-            guard !Task.isCancelled, self.sessionID == currentSessionID else { return }
-            guard let placeName, !placeName.isEmpty else { return }
-            self.sessionLocationName = placeName
-            self.transcriptStore.update(currentSessionID) { $0.locationName = placeName }
-        }
     }
 
     /// 实验性说话人分离：设置开启后随录制启动，模型下载/初始化在后台进行
@@ -201,7 +184,6 @@ extension LiveSessionViewModel {
             sourceLanguageIdentifier: sourceIdentifier,
             targetLanguageIdentifier: targetIdentifier,
             segments: segments,
-            locationName: sessionLocationName,
             speakerNames: settings.speakerNameRecognitionEnabled && !speakerNames.isEmpty ? speakerNames : nil
         )
         transcriptStore.save(snapshot)

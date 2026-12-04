@@ -2,11 +2,6 @@ import SwiftUI
 
 // MARK: - 实时字幕气泡、逐字吐字与分段列表
 
-private struct TranscriptGeometry: Equatable {
-    let contentHeight: CGFloat
-    let distanceToBottom: CGFloat
-}
-
 extension LiveCaptionsView {
 
     /// 实时字幕与已确认的字幕共用卡片和说话人样式。
@@ -51,78 +46,77 @@ extension LiveCaptionsView {
     // MARK: 分段记录
 
     func segmentList(isLandscape: Bool) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                let segments = viewModel.segments
-                let showsLiveBubble = !viewModel.liveDisplayText.isEmpty
-                    || viewModel.state == .listening
-                    || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast)
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                        let previousSpeaker = index > 0 ? transcriptSpeaker(for: segments[index - 1]) : nil
-                        committedCaptionRow(segment, after: previousSpeaker, hasPrevious: index > 0)
-                    }
+        ScrollView {
+            let segments = viewModel.segments
+            let showsLiveBubble = !viewModel.liveDisplayText.isEmpty
+                || viewModel.state == .listening
+                || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast)
+            LazyVStack(spacing: 0) {
+                ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
+                    let previousSpeaker = index > 0 ? transcriptSpeaker(for: segments[index - 1]) : nil
+                    committedCaptionRow(segment, after: previousSpeaker, hasPrevious: index > 0)
+                }
 
-                    if showsLiveBubble {
-                        liveBubble(
-                            after: segments.last.flatMap { transcriptSpeaker(for: $0) },
-                            hasPrevious: !segments.isEmpty
-                        )
-                    }
+                if showsLiveBubble {
+                    liveBubble(
+                        after: segments.last.flatMap { transcriptSpeaker(for: $0) },
+                        hasPrevious: !segments.isEmpty
+                    )
+                }
 
-                    Color.clear
-                        .frame(height: segments.isEmpty && !showsLiveBubble ? 1 : 11)
-                        .id(bottomAnchorID)
-                }
-                .padding(.vertical, 12)
+                Color.clear
+                    .frame(height: segments.isEmpty && !showsLiveBubble ? 1 : 11)
             }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .onScrollPhaseChange { _, phase in
-                updateScrollLockVisibility(for: phase)
+            .padding(.vertical, 12)
+        }
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.top, for: .alignment)
+        .scrollPosition($transcriptPosition)
+        .onChange(of: canFollowLatestCaption, initial: true) { _, canFollow in
+            updateTranscriptFollowing(canFollow)
+        }
+        .onScrollPhaseChange { _, phase in
+            updateScrollLockVisibility(for: phase)
+        }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentSize.height <= geometry.visibleRect.height
+                || geometry.contentSize.height - geometry.visibleRect.maxY < 16
+        } action: { wasAtBottom, isAtBottom in
+            if !wasAtBottom, isAtBottom { unlockWhenUserReachesBottom() }
+        }
+        .onAppear {
+            if viewModel.state != .listening { resetScrollLock() }
+        }
+        .task(id: scrollLock) {
+            await finishScrollLockAtDeadline()
+        }
+        .onChange(of: viewModel.sessionID) { _, _ in
+            resetScrollLock()
+        }
+        .onChange(of: viewModel.state) { _, state in
+            if state != .listening { resetScrollLock() }
+        }
+        // 让上下两条安全区栏共用系统的柔和滚动边缘。
+        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+        .overlay(alignment: .trailing) {
+            if viewModel.state == .listening {
+                autoScrollLockControl
+                    .padding(.trailing, 4)
+                    .padding(.bottom, isLandscape ? 96 : 120)
             }
-            .defaultScrollAnchor(.top, for: .alignment)
-            .onScrollGeometryChange(for: TranscriptGeometry.self) { geometry in
-                TranscriptGeometry(
-                    contentHeight: geometry.contentSize.height,
-                    distanceToBottom: geometry.contentSize.height > geometry.visibleRect.height
-                        ? max(0, geometry.contentSize.height - geometry.visibleRect.maxY) : 0
-                )
-            } action: { before, after in
-                unlockWhenUserReachesBottom(from: before.distanceToBottom, to: after.distanceToBottom)
-                guard before.contentHeight != after.contentHeight else { return }
-                automaticFollowTask?.cancel()
-                guard after.distanceToBottom > 1, canFollowLatestCaption, viewModel.state == .listening else { return }
-                automaticFollowTask = Task { @MainActor in
-                    await Task.yield()
-                    guard !Task.isCancelled, canFollowLatestCaption, viewModel.state == .listening else { return }
-                    scrollToBottom(proxy, animation: .easeOut(duration: 0.24))
-                }
-            }
-            .onAppear {
-                if viewModel.state != .listening { resetScrollLock() }
-            }
-            .task(id: scrollLock) {
-                await finishScrollLockAtDeadline(proxy)
-            }
-            .onChange(of: viewModel.sessionID) { _, _ in
-                automaticFollowTask?.cancel()
-                resetScrollLock()
-            }
-            .onChange(of: viewModel.state) { _, state in
-                if state != .listening {
-                    automaticFollowTask?.cancel()
-                    resetScrollLock()
-                }
-            }
-            // 让上下两条安全区栏共用系统的柔和滚动边缘。
-            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-            .overlay(alignment: .trailing) {
-                if viewModel.state == .listening {
-                    autoScrollLockControl(proxy)
-                        .padding(.trailing, 4)
-                        .padding(.bottom, isLandscape ? 96 : 120)
-                }
-            }
+        }
+    }
+
+    private func updateTranscriptFollowing(_ canFollow: Bool) {
+        guard canFollow else {
+            transcriptPosition.isPositionedByUser = true
+            return
+        }
+        // 跟随时保持底边位置，实时气泡换行和译文回填由系统随布局滚动。
+        var transaction = Transaction(animation: reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.82))
+        transaction.disablesAnimations = reduceMotion
+        withTransaction(transaction) {
+            transcriptPosition.scrollTo(edge: .bottom)
         }
     }
 
@@ -157,12 +151,6 @@ extension LiveCaptionsView {
         .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: hasPrevious)
         .id(segment.id)
         .transition(.opacity)
-    }
-
-    func scrollToBottom(_ proxy: ScrollViewProxy, animation: Animation) {
-        var transaction = Transaction(animation: reduceMotion ? nil : animation)
-        transaction.disablesAnimations = reduceMotion
-        withTransaction(transaction) { proxy.scrollTo(bottomAnchorID, anchor: .bottom) }
     }
 
     private func polish(_ segment: CaptionSegment) {
