@@ -8,8 +8,8 @@ final class TranscriptStore: ObservableObject {
     @Published private(set) var sessions: [TranscriptSession] = []
 
     private let directoryURL: URL
-    private let diskQueue = DispatchQueue(label: "com.example.sublingo.transcripts", qos: .utility)
-    private let logger = Logger(subsystem: "com.example.sublingo", category: "TranscriptStore")
+    private let diskQueue = DispatchQueue(label: "com.example.cueweft.transcripts", qos: .utility)
+    private let logger = Logger(subsystem: "com.example.cueweft", category: "TranscriptStore")
 
     init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]

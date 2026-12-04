@@ -1,8 +1,8 @@
-# SubLingo（译幕）
+# Cueweft
 
 [![CI](https://github.com/Easton667/SubLingo/actions/workflows/build.yml/badge.svg)](https://github.com/Easton667/SubLingo/actions/workflows/build.yml)
 
-一款 iOS 实时字幕与翻译应用，支持麦克风和 ReplayKit 系统共享音频。转写和翻译使用 Apple Speech 与 Translation。可选功能还包括本地说话人标注、AI 摘要、灵动岛和画中画字幕。说话人标注依赖 FluidAudio，项目源码采用 MIT 许可证。
+Cueweft 是 iOS / iPadOS 实时字幕与翻译应用。它通过麦克风或 ReplayKit 接收音频，使用 Apple Speech 和 Translation 在设备端生成字幕与译文，并可通过画中画或灵动岛显示。可选功能包括设备端说话人分组和 AI 会话摘要。项目源码采用 MIT 许可证。
 
 ## 功能特性
 
@@ -26,7 +26,7 @@
 | 系统 | iOS 26.0+（AI 功能需设备支持 Apple Intelligence） |
 | 开发环境 | macOS + Xcode 26/27（苹果智能路径需 Xcode 26+ 编译） |
 | 运行 | 真机（模拟器无麦克风输入，广播扩展也需真机调试） |
-| 签名 | 个人免费开发者账号即可（广播扩展与 Widget 均为自包含，无需 App Group） |
+| 签名 | 真机签名需要能为新版 App ID 启用 App Groups 的 Apple Developer 团队 |
 
 ## 技术架构
 
@@ -63,7 +63,7 @@ SubLingo/
 系统音频（其他 App 播放）
   → ReplayKit Broadcast Upload Extension（SampleHandler）
   → CMSampleBuffer 转 PCM（44.1k / 16bit / mono）
-  → localhost TCP（127.0.0.1:51234，长度前缀分包）
+  → localhost TCP（127.0.0.1:51235，长度前缀分包）
   → 主 App SystemAudioStreamServer → AVAudioPCMBuffer
   → SpeechAnalyzer 输入流（AVAudioConverter 转换后喂入，无麦克风引擎）
   → 识别 → 翻译 → 灵动岛 / 锁屏（可选）
@@ -76,12 +76,12 @@ SubLingo/
 ```bash
 brew install xcodegen            # 如未安装
 xcodegen generate                # 生成主 App + 两个扩展 target
-open SubLingo.xcodeproj
+open Cueweft.xcodeproj
 ```
 
 ### 方式二：手动创建
 
-1. Xcode → New Project → iOS App（SwiftUI，`SubLingo`，最低 26.0）
+1. Xcode → New Project → iOS App（SwiftUI，`Cueweft`，最低 26.0）
 2. 将 `Sources` 拖入主 target，将 `Sources/Shared/` 同时加入扩展 target
 3. 新建 Widget Extension target（勾选 Live Activities）与 Broadcast Upload Extension target，分别用 `Widget/`、`Broadcast/` 目录
 4. 主 target Info.plist 合并 `Sources/Resources/Info.plist` 键（麦克风/语音识别用途、`UIBackgroundModes=audio`、`NSSupportsLiveActivities`、`UIApplicationSceneManifest`、`UIRequiresFullScreen=false`）
@@ -90,7 +90,7 @@ open SubLingo.xcodeproj
 
 1. Signing & Capabilities 选择 Team（免费账号即可）
 2. 首次启动会弹出 AI 引擎选择；随后授权麦克风（首次使用某语言时可能需要下载识别模型）
-3. 系统音频模式：点击字幕页下方广播按钮 → 系统弹窗选择「SubLingo 广播」并开始直播，再播放需要字幕的音频；结束时点击 App 内红色停止按钮，在弹出的系统共享控件中结束共享（或从控制中心停止录屏），App 检测到音频流断开后会自动保存记录并收尾
+3. 系统音频模式：点击字幕页下方广播按钮 → 系统弹窗选择「Cueweft 广播」并开始直播，再播放需要字幕的音频；结束时点击 App 内红色停止按钮，在弹出的系统共享控件中结束共享（或从控制中心停止录屏），App 检测到音频流断开后会自动保存记录并收尾
 
 ## 二次开发指引
 
@@ -114,10 +114,24 @@ open SubLingo.xcodeproj
 
 ## CI
 
-GitHub Actions 使用 `xcode-27` 编译并检查包内的许可和隐私文件，每次生成两份未签名构建制品。
+GitHub Actions 默认使用 Release 配置构建无诊断版 `Cueweft-unsigned.ipa`，并检查包内标识、许可和隐私文件。手动运行 CI 并勾选 `diagnostics` 可构建带调试工具的版本。
 
-- `SubLingo-unsigned.ipa` 使用 Release 配置。
-- `SubLingo-diagnostics-unsigned.ipa` 使用 Diagnostics 配置，包含「设置 → 调试工具」和性能采样。
+## 签名与旧版数据
+
+| 项目 | 旧版 | Cueweft |
+|---|---|---|
+| 主 App | `com.example.sublingo` | `com.example.cueweft` |
+| ReplayKit 广播 | `com.example.sublingo.broadcast` | `com.example.cueweft.broadcast` |
+| Widget | `com.example.sublingo.widget` | `com.example.cueweft.widget` |
+| App Group | 无 | `group.com.example.cueweft`，用于主 App 和广播扩展的共享容器授权 |
+| 主 App 的默认钥匙串组 | `<AppIdentifierPrefix>.com.example.sublingo` | `<AppIdentifierPrefix>.com.example.cueweft` |
+| API Key 服务名 | `LiveSubtitleTranslator.ai` | `com.example.cueweft.ai` |
+
+在 Apple Developer 后台注册三个新版显式 App ID 以及新版 App Group，为主 App 和广播扩展勾选同一个组，并重新生成对应的 provisioning profiles。项目沿用原开发团队设置方式。字幕音频仍通过本机 TCP 传输，新版使用不同的端口，旧版与新版可以分别保留。新版使用独立的数据容器，旧字幕、设置、模型缓存与 API Key 留在旧版中，API Key 需要在新版重新填写。
+
+## 说话人分组
+
+设备端分组使用 FluidAudio 0.18.5 的流式 Diarizer。按声音把同一会话中的片段归到「说话人 1」「说话人 2」等。可选的姓名推断来自字幕里的自我介绍和称呼，结果只是文本推断，不用于验证真人身份。分段和声纹嵌入模型由 Fluid Inference 转换为 Core ML，首次启用时下载。详细来源与许可见 [第三方声明](Sources/Resources/OpenSourceNotices.txt)。
 
 构建制品用于开发验证。面向用户的分发须通过适用的 Apple 授权渠道。
 

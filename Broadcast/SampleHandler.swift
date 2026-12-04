@@ -7,7 +7,7 @@ import ReplayKit
 /// 仅负责转发，不做识别；音频统一转换为 44.1 kHz / 16-bit / 单声道，经 localhost TCP 发送。
 final class SampleHandler: RPBroadcastSampleHandler {
 
-    private let queue = DispatchQueue(label: "com.example.livesubtitletranslator.broadcast.audio")
+    private let queue = DispatchQueue(label: "com.example.cueweft.broadcast.audio")
     // 广播状态和连接的修改集中在 queue 上。
     private var connection: NWConnection?
     private var isConnected = false
@@ -17,7 +17,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var appAudioConverter = BroadcastAudioConverter()
     private var microphoneConverter = BroadcastAudioConverter()
     private let pendingAudio = DispatchSemaphore(value: 48)
-    private let logger = Logger(subsystem: "com.example.sublingo.broadcast", category: "Audio")
+    private let logger = Logger(subsystem: "com.example.cueweft.broadcast", category: "Audio")
     /// ReplayKit 串行调用采样与广播生命周期回调。
     private var hasLoggedCopyFailure = false
     /// 由网络队列读写，与转换器一起重置。

@@ -1,4 +1,4 @@
-#if SUBLINGO_DIAGNOSTICS
+#if CUEWEFT_DIAGNOSTICS
 import SwiftUI
 import UIKit
 
@@ -71,7 +71,7 @@ struct DiagnosticsView: View {
         let duration = diarization.lastChunkSeconds
         return Section("说话人分离") {
             LabeledContent("模型状态", value: diarization.statusText)
-            LabeledContent("已识别人数", value: diarization.speakerCount.formatted())
+            LabeledContent("已分组人数", value: diarization.speakerCount.formatted())
             LabeledContent("最近处理耗时", value: duration > 0 ? "\(duration.formatted(.number.precision(.fractionLength(2)))) 秒" : "—")
         }
     }

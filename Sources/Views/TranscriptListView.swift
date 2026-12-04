@@ -181,7 +181,7 @@ private struct HistoryExport: Transferable {
             let directory = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
 
-            let filename = export.sessions.count == 1 ? "SubLingo-会话.txt" : "SubLingo-历史记录.txt"
+            let filename = export.sessions.count == 1 ? "Cueweft-会话.txt" : "Cueweft-历史记录.txt"
             let file = directory.appendingPathComponent(filename)
             let text = export.sessions.map { $0.exportText() }.joined(separator: "\n\n────────\n\n")
             try text.write(to: file, atomically: true, encoding: .utf8)

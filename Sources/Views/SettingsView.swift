@@ -19,7 +19,7 @@ struct SettingsView: View {
                 floatingCaptionSection
                 historyAndAISection
                 Section {
-                    #if SUBLINGO_DIAGNOSTICS
+                    #if CUEWEFT_DIAGNOSTICS
                     NavigationLink {
                         DiagnosticsView(viewModel: viewModel)
                     } label: {
@@ -77,8 +77,8 @@ struct SettingsView: View {
 
     private var speakerSection: some View {
         Section {
-            Toggle("标注说话人（实验）", isOn: speakerExperimentBinding)
-            Toggle("AI 识别说话人姓名", isOn: Binding(
+            Toggle("本地说话人分组（实验）", isOn: speakerExperimentBinding)
+            Toggle("AI 从字幕推断姓名", isOn: Binding(
                 get: { settings.speakerNameRecognitionEnabled },
                 set: { viewModel.setSpeakerNameRecognitionEnabled($0) }
             ))
@@ -94,7 +94,7 @@ struct SettingsView: View {
                 if aiService.isAvailable {
                     Text("使用自定义 AI API 时会发送近期字幕原文。姓名随会话保存在本机。")
                 } else {
-                    Text("识别姓名需要可用的 AI 引擎，可在「记录与 AI」中设置。")
+                    Text("推断姓名需要可用的 AI 引擎，可在「记录与 AI」中设置。")
                 }
             } else if settings.speakerDiarizationExperiment {
                 Text("标注设置在下次开始识别时生效。")

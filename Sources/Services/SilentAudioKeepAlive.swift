@@ -133,7 +133,7 @@ final class SilentAudioKeepAlive {
         if let silentURL, FileManager.default.fileExists(atPath: silentURL.path) {
             return silentURL
         }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sublingo-silence.wav")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cueweft-silence.wav")
         let sampleRate: UInt32 = 44100
         let dataSize = sampleRate * 2 // 1 秒，16-bit 单声道
         var data = Data()

@@ -4,7 +4,7 @@ import Security
 /// 基于系统钥匙串的敏感信息存取（用于保存 API Key）
 enum KeychainStore {
 
-    private static let service = "LiveSubtitleTranslator.ai"
+    private static let service = "com.example.cueweft.ai"
     private static let account = "apiKey"
 
     static func save(_ value: String) {

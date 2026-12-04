@@ -3,7 +3,7 @@ import Foundation
 
 /// App 的音频会话由麦克风和静音保活共用。切换来源时依次配置，防止旧任务关闭新会话。
 enum AppAudioSession {
-    static let queue = DispatchQueue(label: "com.example.sublingo.audio.session")
+    static let queue = DispatchQueue(label: "com.example.cueweft.audio.session")
 
     @MainActor
     static func activateMicrophone() async throws {

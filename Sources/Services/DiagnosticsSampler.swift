@@ -1,4 +1,4 @@
-#if SUBLINGO_DIAGNOSTICS
+#if CUEWEFT_DIAGNOSTICS
 import Darwin
 import Foundation
 import UIKit

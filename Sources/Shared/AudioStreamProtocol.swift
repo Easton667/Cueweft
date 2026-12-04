@@ -1,9 +1,10 @@
 import Foundation
 
-/// 主 App 与广播扩展之间的本地音频流协议（localhost TCP，无需 App Group）
+/// 主 App 与广播扩展之间的本地音频流协议（音频通过 localhost TCP 传输）
 enum AudioStreamProtocol {
     /// 本地环回端口
-    static let port: UInt16 = 51234
+    static let port: UInt16 = 51235
+    static let broadcastExtensionID = "com.example.cueweft.broadcast"
     /// 统一音频格式：44.1 kHz / 16-bit / 单声道
     static let sampleRate: Double = 44100
     /// 单包长度上限（字节）

@@ -28,7 +28,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
     private var resultsTask: Task<Void, Never>?
     private var analyzerFormat: AVAudioFormat?
     /// 外部音频重采样放到后台串行队列，避免每个音频包占用主线程
-    private let externalAudioQueue = DispatchQueue(label: "com.example.sublingo.external.audio", qos: .userInitiated)
+    private let externalAudioQueue = DispatchQueue(label: "com.example.cueweft.external.audio", qos: .userInitiated)
     private static let audioBufferLimit = 200
     private let pendingConversion = DispatchSemaphore(value: SpeechRecognizerService.audioBufferLimit)
     private var externalConverterBox = ExternalAudioConverter()

@@ -1,4 +1,4 @@
-name: SubLingo
+name: Cueweft
 options:
   minimumXcodeGenVersion: 2.46.0
   bundleIdPrefix: com.example
@@ -26,7 +26,7 @@ packages:
     traits:
       - Diarizer
 targets:
-  SubLingo:
+  Cueweft:
     type: application
     platform: iOS
     # 注意：不要使用 XcodeGen 的 info: 配置——它会在 generate 时重写手写 Info.plist，
@@ -46,21 +46,22 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.sublingo
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.cueweft
+        CODE_SIGN_ENTITLEMENTS: Configuration/CueweftAppGroup.entitlements
         INFOPLIST_FILE: Sources/Resources/Info.plist
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
       configs:
         Diagnostics:
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SUBLINGO_DIAGNOSTICS"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) CUEWEFT_DIAGNOSTICS"
     dependencies:
-      - target: SubLingoWidget
+      - target: CueweftWidget
         embed: true
-      - target: SubLingoBroadcast
+      - target: CueweftBroadcast
         embed: true
       - package: FluidAudio
-  SubLingoWidget:
+  CueweftWidget:
     type: app-extension
     platform: iOS
     sources:
@@ -70,11 +71,11 @@ targets:
       - path: Sources/Shared/LiveCaptionAttributes.swift
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.sublingo.widget
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.cueweft.widget
         INFOPLIST_FILE: Widget/Info.plist
         SKIP_INSTALL: "YES"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
-  SubLingoBroadcast:
+  CueweftBroadcast:
     type: app-extension
     platform: iOS
     sources:
@@ -84,15 +85,16 @@ targets:
       - path: Sources/Shared/AudioStreamProtocol.swift
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.sublingo.broadcast
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.cueweft.broadcast
+        CODE_SIGN_ENTITLEMENTS: Configuration/CueweftAppGroup.entitlements
         INFOPLIST_FILE: Broadcast/Info.plist
         SKIP_INSTALL: "YES"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
 schemes:
-  SubLingo:
+  Cueweft:
     build:
       targets:
-        SubLingo: all
+        Cueweft: all
     run:
       config: Debug
     archive:

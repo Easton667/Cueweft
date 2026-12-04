@@ -11,7 +11,7 @@ enum SystemAudioInputStage: Equatable {
 
     var placeholder: String {
         switch self {
-        case .waitingForBroadcast: return "等待 SubLingo 广播…"
+        case .waitingForBroadcast: return "等待 Cueweft 广播…"
         case .waitingForAudio: return "广播已连接，等待音频…"
         case .waitingForSound: return "已收到音频，等待有声内容…"
         case .startingRecognition: return "已收到声音，正在启动识别…"

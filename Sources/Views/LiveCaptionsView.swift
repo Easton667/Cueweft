@@ -13,7 +13,6 @@ struct LiveCaptionsView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
 
-    let broadcastExtensionID = "com.example.sublingo.broadcast"
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State var captionReveal = LiveCaptionReveal()

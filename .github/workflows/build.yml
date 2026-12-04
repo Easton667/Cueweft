@@ -5,23 +5,19 @@ on:
     branches: [ main ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      diagnostics:
+        description: Build the diagnostics variant
+        type: boolean
+        default: false
 
 jobs:
   build-ios:
-    name: Build (${{ matrix.configuration }}, Xcode 27)
-    # GitHub 官方 Xcode 27 专用镜像（macOS 27 + Xcode 27 工具链，arm64）
+    name: Build (iOS, Xcode 27)
     runs-on: xcode-27
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - configuration: Release
-            archive: SubLingo-unsigned
-          - configuration: Diagnostics
-            archive: SubLingo-diagnostics-unsigned
     env:
-      BUILD_CONFIGURATION: ${{ matrix.configuration }}
-      IPA_FILENAME: ${{ matrix.archive }}.ipa
+      BUILD_CONFIGURATION: ${{ inputs.diagnostics && 'Diagnostics' || 'Release' }}
+      IPA_BASENAME: ${{ inputs.diagnostics && 'Cueweft-diagnostics-unsigned' || 'Cueweft-unsigned' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -35,11 +31,11 @@ jobs:
           xcodegen generate
 
       - name: Build (Simulator, 编译验证)
-        if: matrix.configuration == 'Release'
+        if: ${{ !inputs.diagnostics }}
         run: |
           xcodebuild build \
-            -project SubLingo.xcodeproj \
-            -scheme SubLingo \
+            -project Cueweft.xcodeproj \
+            -scheme Cueweft \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/DerivedData-Sim \
             CODE_SIGNING_ALLOWED=NO
@@ -48,8 +44,8 @@ jobs:
       - name: Build (Device, unsigned)
         run: |
           xcodebuild build \
-            -project SubLingo.xcodeproj \
-            -scheme SubLingo \
+            -project Cueweft.xcodeproj \
+            -scheme Cueweft \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -configuration "$BUILD_CONFIGURATION" \
@@ -61,43 +57,68 @@ jobs:
       # 校验手写权限声明、扩展配置和分发材料均已打包
       - name: Verify app bundle and legal notices
         run: |
-          APP="build/DerivedData-Device/Build/Products/${BUILD_CONFIGURATION}-iphoneos/SubLingo.app"
+          APP="build/DerivedData-Device/Build/Products/${BUILD_CONFIGURATION}-iphoneos/Cueweft.app"
           plutil -extract NSMicrophoneUsageDescription raw "$APP/Info.plist" > /dev/null
           plutil -extract NSSpeechRecognitionUsageDescription raw "$APP/Info.plist" > /dev/null
           plutil -extract NSSupportsLiveActivities raw "$APP/Info.plist" > /dev/null
           plutil -extract UIBackgroundModes.0 raw "$APP/Info.plist" > /dev/null
           plutil -extract UIApplicationSceneManifest.UIApplicationSupportsMultipleScenes raw "$APP/Info.plist" > /dev/null
-          plutil -extract NSExtension.NSExtensionPointIdentifier raw "$APP/PlugIns/SubLingoWidget.appex/Info.plist" > /dev/null
-          plutil -extract NSExtension.NSExtensionPointIdentifier raw "$APP/PlugIns/SubLingoBroadcast.appex/Info.plist" > /dev/null
+          plutil -extract NSExtension.NSExtensionPointIdentifier raw "$APP/PlugIns/CueweftWidget.appex/Info.plist" > /dev/null
+          plutil -extract NSExtension.NSExtensionPointIdentifier raw "$APP/PlugIns/CueweftBroadcast.appex/Info.plist" > /dev/null
           cmp Sources/Resources/OpenSourceNotices.txt "$APP/OpenSourceNotices.txt"
           cmp Sources/Resources/PrivacyAndServices.txt "$APP/PrivacyAndServices.txt"
           plutil -lint "$APP/PrivacyInfo.xcprivacy"
           test "$(plutil -extract NSPrivacyAccessedAPITypes.0.NSPrivacyAccessedAPITypeReasons.0 raw "$APP/PrivacyInfo.xcprivacy")" = "CA92.1"
 
-      - name: Verify diagnostics build variant
+      - name: Verify identifiers, shared container configuration and build variant
         run: |
-          APP="build/DerivedData-Device/Build/Products/${BUILD_CONFIGURATION}-iphoneos/SubLingo.app"
-          python3 - "$APP/SubLingo" "$BUILD_CONFIGURATION" <<'PYTHON'
+          APP="build/DerivedData-Device/Build/Products/${BUILD_CONFIGURATION}-iphoneos/Cueweft.app"
+          for TARGET in Cueweft CueweftBroadcast; do
+            xcodebuild -project Cueweft.xcodeproj -target "$TARGET" -sdk iphoneos \
+              -configuration "$BUILD_CONFIGURATION" -showBuildSettings -json > "build/$TARGET-settings.json"
+          done
+          python3 - "$APP" "$BUILD_CONFIGURATION" <<'PYTHON'
+          import json
+          import plistlib
           import sys
           from pathlib import Path
-          has_diagnostics = b"DiagnosticsView" in Path(sys.argv[1]).read_bytes()
-          if has_diagnostics != (sys.argv[2] == "Diagnostics"):
-              raise SystemExit(f"Unexpected diagnostics availability for {sys.argv[2]}")
+
+          app = Path(sys.argv[1])
+          parent_id = 'com.example.cueweft'
+          assert plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier'] == parent_id
+          for name, suffix in [('CueweftBroadcast', 'broadcast'), ('CueweftWidget', 'widget')]:
+              info = plistlib.loads((app / 'PlugIns' / (name + '.appex') / 'Info.plist').read_bytes())
+              assert info['CFBundleIdentifier'] == f'{parent_id}.{suffix}'
+              if suffix == 'broadcast':
+                  extension = info['NSExtension']
+                  assert extension['NSExtensionPointIdentifier'] == 'com.apple.broadcast-services-upload'
+                  assert extension['NSExtensionPrincipalClass'] == 'CueweftBroadcast.SampleHandler'
+
+          for name in ('Cueweft', 'CueweftBroadcast'):
+              settings = json.loads(Path(f'build/{name}-settings.json').read_text())
+              target = next(item['buildSettings'] for item in settings if item['target'] == name)
+              entitlements = plistlib.loads(Path(target['CODE_SIGN_ENTITLEMENTS']).read_bytes())
+              assert entitlements['com.apple.security.application-groups'] == ['group.com.example.cueweft']
+
+          data = (app / 'Cueweft').read_bytes()
+          assert b'com.example.cueweft.broadcast' in data
+          assert (b'DiagnosticsView' in data) == (sys.argv[2] == 'Diagnostics')
+          assert not any(p.suffix in {'.mlmodel', '.mlmodelc', '.mlpackage'} for p in app.rglob('*'))
           PYTHON
 
       - name: Package unsigned IPA
         run: |
-          APP_PATH="build/DerivedData-Device/Build/Products/${BUILD_CONFIGURATION}-iphoneos/SubLingo.app"
+          APP_PATH="build/DerivedData-Device/Build/Products/${BUILD_CONFIGURATION}-iphoneos/Cueweft.app"
           echo "App: $APP_PATH"
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
           cd build
-          zip -qry "$IPA_FILENAME" Payload
-          ls -lh "$IPA_FILENAME"
+          zip -qry "${IPA_BASENAME}.ipa" Payload
+          ls -lh "${IPA_BASENAME}.ipa"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.archive }}-ipa
-          path: build/${{ env.IPA_FILENAME }}
+          name: ${{ env.IPA_BASENAME }}-ipa
+          path: build/${{ env.IPA_BASENAME }}.ipa
           if-no-files-found: error

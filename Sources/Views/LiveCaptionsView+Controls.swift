@@ -195,7 +195,7 @@ extension LiveCaptionsView {
 
     /// 系统广播选择器的透明宿主，供自定义按钮程序化调起共享控件
     private var broadcastPickerHost: some View {
-        BroadcastPickerView(preferredExtension: broadcastExtensionID)
+        BroadcastPickerView(preferredExtension: AudioStreamProtocol.broadcastExtensionID)
             .frame(width: 56, height: 56)
             .opacity(0.001)
             .allowsHitTesting(false)

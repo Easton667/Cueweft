@@ -1,7 +1,7 @@
 开源许可证与第三方声明
 Open Source Licenses and Third-Party Notices
 
-SubLingo（译幕）的项目源码使用 MIT 许可证。第三方组件、模型、服务和商标各自适用下列条款。
+Cueweft 的项目源码使用 MIT 许可证。第三方组件、模型、服务和商标各自适用下列条款。
 
 随 App 分发的组件
 - FluidAudio v0.18.5，Fluid Inference，Apache License 2.0。本项目通过 SwiftPM 链接该版本，启用 Diarizer 选项。
@@ -12,15 +12,15 @@ SubLingo（译幕）的项目源码使用 MIT 许可证。第三方组件、模�
 - VBx，BUT Speech@FIT，Apache License 2.0。FluidAudio 包含移植的说话人聚类代码。
   https://github.com/FluidInference/FluidAudio/blob/v0.18.5/ThirdPartyLicenses/vbx-LICENSE.md
 
-首次启用本地说话人标注时下载的模型
-- Fluid Inference 将下面的上游模型转换为 Core ML，供 FluidAudio 的流式说话人分离使用。模型文件由上游托管，安装包不包含权重。
-- pyannote segmentation-3.0（MIT）
+首次启用设备端说话人分组时下载的模型
+- FluidAudio 0.18.5 使用 Fluid Inference 的 Core ML 转换，模型仓库固定在 df2625ac79a7ac6b65ad868fee6d80f320da4232。安装包不包含模型权重。
+- 分段模型 pyannote_segmentation.mlmodelc，来自 pyannote/segmentation-3.0 @ e66f3d3b，MIT，版权归 CNRS。MIT 原文见下方。
   https://huggingface.co/pyannote/segmentation-3.0
-- WeSpeaker VoxCeleb ResNet34-LM（CC BY 4.0）
+- 声纹嵌入模型 wespeaker_v2.mlmodelc，来自 pyannote/wespeaker-voxceleb-resnet34-LM @ 837717dd。署名 WeSpeaker、pyannote 和 Fluid Inference。转换为 Core ML 并对权重做了 8 位量化，采用 CC BY 4.0。
   https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM
   https://creativecommons.org/licenses/by/4.0/
-- 模型文件、上游版本、转换说明和准确许可范围见 Fluid Inference 的模型声明。
-  https://huggingface.co/FluidInference/speaker-diarization-coreml/blob/main/NOTICE.md
+- 模型的准确许可范围见 Fluid Inference 的声明。流式模型文件与声明所在版本中的文件一致。
+  https://huggingface.co/FluidInference/speaker-diarization-coreml/blob/7eab74f3463c736418d0eb10296261ae581146c9/NOTICE.md
 
 外部服务和品牌
 - Free Dictionary API 用于用户主动发起的在线查词。其服务端代码采用 GPL-3.0，本项目通过 HTTPS 调用并保留词条响应提供的来源与许可信息。
@@ -30,7 +30,7 @@ SubLingo（译幕）的项目源码使用 MIT 许可证。第三方组件、模�
 - GitHub Invertocat 是 GitHub, Inc. 的商标，依其品牌指南用于链接 GitHub 主页。第三方品牌标识适用各自的授权，项目代码的 MIT 许可证不涵盖这些标识。
   https://brand.github.com/foundations/logo
 
-===== SubLingo 源码 · MIT =====
+===== Cueweft 源码 · MIT =====
 
 MIT License
 
@@ -287,3 +287,27 @@ Redistribution and use in source and binary forms, with or without modification,
   * Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+===== pyannote 分段模型 · MIT =====
+
+MIT License
+
+Copyright (c) 2023 CNRS
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

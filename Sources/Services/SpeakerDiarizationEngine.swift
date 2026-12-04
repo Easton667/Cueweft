@@ -13,7 +13,7 @@ final class SpeakerDiarizationEngine {
 
     var onUpdate: (@MainActor (Update) -> Void)?
 
-    private let queue = DispatchQueue(label: "com.example.sublingo.diarizer", qos: .utility)
+    private let queue = DispatchQueue(label: "com.example.cueweft.diarizer", qos: .utility)
     private let pendingAudio = DispatchSemaphore(value: 96)
     private var manager: DiarizerManager?
     private var stream: AudioStream?

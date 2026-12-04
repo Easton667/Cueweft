@@ -249,7 +249,7 @@ final class CaptionPictureInPictureController: NSObject {
     }
 
     private func renderLatestIfNeeded(allowsRetry: Bool = true) {
-        let content = lastContent ?? CaptionFrame(original: "SubLingo", translated: nil)
+        let content = lastContent ?? CaptionFrame(original: "Cueweft", translated: nil)
         if displayLayer.status == .failed {
             displayLayer.flush()
             renderedContent = nil
