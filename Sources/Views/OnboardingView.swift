@@ -57,6 +57,7 @@ struct OnboardingView: View {
                     }
                 }
             }
+            .softVerticalScrollEdges()
             .navigationTitle("AI 功能设置")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

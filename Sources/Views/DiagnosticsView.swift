@@ -19,7 +19,7 @@ struct DiagnosticsView: View {
         }
         .navigationTitle("调试工具")
         .navigationBarTitleDisplayMode(.inline)
-        .softTopEdgeEffect()
+        .softVerticalScrollEdges()
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             await sampleWhileVisible()

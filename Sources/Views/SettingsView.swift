@@ -34,7 +34,7 @@ struct SettingsView: View {
                 }
                 settingsFooter
             }
-            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+            .softVerticalScrollEdges()
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {

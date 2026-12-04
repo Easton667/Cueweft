@@ -19,53 +19,47 @@ struct WordLookupCard: View {
     @State private var requestsOnlineLookup = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(request.word)
-                    .font(.title2.weight(.bold))
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                Button {
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭")
-            }
-
-            if isLoading {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("正在查询…")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if isLoading {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在查询…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let result {
+                    Text(result.definition)
+                        .font(.body)
+                        .textSelection(.enabled)
+                } else if !requestsOnlineLookup, WordLookupService.canLookUpOnline(request.word) {
+                    Button("使用在线词典") { requestsOnlineLookup = true }
+                    Text("仅将这个单词发送给 Free Dictionary API。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("暂时无法获取结果。可以长按句子拷贝后用系统词典查询。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-            } else if let result {
-                ScrollView {
-                    Text(result.definition)
-                        .font(.body)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                attribution(for: result)
-            } else if !requestsOnlineLookup, WordLookupService.canLookUpOnline(request.word) {
-                Button("使用在线词典") { requestsOnlineLookup = true }
-                Text("仅将这个单词发送给 Free Dictionary API。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("暂时无法获取结果。可以长按句子拷贝后用系统词典查询。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
             }
-
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .safeAreaBar(edge: .top) {
+            lookupHeader
+                .padding(.horizontal, 20)
+                .padding(.top, 20)
+        }
+        .safeAreaBar(edge: .bottom) {
+            if !isLoading, let result {
+                attribution(for: result)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+            }
+        }
+        .softVerticalScrollEdges()
         .task(id: request.id) {
             requestsOnlineLookup = false
             isLoading = true
@@ -78,6 +72,24 @@ struct WordLookupCard: View {
             isLoading = true
             result = await WordLookupService.lookupOnline(word: request.word)
             isLoading = false
+        }
+    }
+
+    private var lookupHeader: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(request.word)
+                .font(.title2.weight(.bold))
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭")
         }
     }
 

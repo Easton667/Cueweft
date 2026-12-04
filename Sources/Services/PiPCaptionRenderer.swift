@@ -4,8 +4,16 @@ import UIKit
 
 /// 把当前字幕绘制为画中画显示层可用的样本缓冲。
 @MainActor
-enum PiPCaptionRenderer {
-    static func frame(
+final class PiPCaptionRenderer {
+    private var pixelBufferPool: CVPixelBufferPool?
+    private var poolSize: CGSize?
+
+    func reset() {
+        pixelBufferPool = nil
+        poolSize = nil
+    }
+
+    func frame(
         original: String,
         translated: String?,
         shape: PiPShape,
@@ -13,10 +21,15 @@ enum PiPCaptionRenderer {
         elapsed: CFTimeInterval
     ) -> CMSampleBuffer? {
         let size = shape.renderSize
+        guard let buffer = makePixelBuffer(size: size) else { return nil }
         // 设置中的字号倍率；夹在 0.6–1.6，避免异常值撑破画布
         let originalScale = min(1.6, max(0.6, scales.original))
         let translatedScale = min(1.6, max(0.6, scales.translated))
-        let renderer = UIGraphicsImageRenderer(size: size)
+        // 画中画输出已按指定像素尺寸绘制，无需按设备屏幕倍率创建临时大图。
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let image = renderer.image { context in
             Self.drawBackground(in: context.cgContext, size: size)
 
@@ -145,7 +158,7 @@ enum PiPCaptionRenderer {
             }
         }
         guard let cgImage = image.cgImage else { return nil }
-        return makeSampleBuffer(from: cgImage, size: size, elapsed: elapsed)
+        return Self.makeSampleBuffer(from: cgImage, buffer: buffer, elapsed: elapsed)
     }
 
     /// 限定行数下文字的最大高度（含行距，留 2pt 余量避免裁到降部）
@@ -187,27 +200,38 @@ enum PiPCaptionRenderer {
         }
     }
 
-    private static func makeSampleBuffer(from image: CGImage, size: CGSize, elapsed: CFTimeInterval) -> CMSampleBuffer? {
-        let width = Int(size.width)
-        let height = Int(size.height)
-        var pixelBuffer: CVPixelBuffer?
-        let attributes: [CFString: Any] = [
-            // AVSampleBufferDisplayLayer 需要 IOSurface 支撑，否则画中画可能黑屏
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
-            kCVPixelBufferCGImageCompatibilityKey: true,
-            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-        ]
-        CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            attributes as CFDictionary,
-            &pixelBuffer
-        )
-        guard let buffer = pixelBuffer else { return nil }
+    private func makePixelBuffer(size: CGSize) -> CVPixelBuffer? {
+        if poolSize != size || pixelBufferPool == nil {
+            let attributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey: Int(size.width),
+                kCVPixelBufferHeightKey: Int(size.height),
+                // 显示层需要 IOSurface 支撑。
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
+                kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+            ]
+            var pool: CVPixelBufferPool?
+            guard CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool) == kCVReturnSuccess else {
+                return nil
+            }
+            pixelBufferPool = pool
+            poolSize = size
+        }
+        guard let pixelBufferPool else { return nil }
+        let allocationLimit = [kCVPixelBufferPoolAllocationThresholdKey: 4] as CFDictionary
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pixelBufferPool, allocationLimit, &buffer)
+        return status == kCVReturnSuccess ? buffer : nil
+    }
 
-        CVPixelBufferLockBaseAddress(buffer, [])
+    private static func makeSampleBuffer(
+        from image: CGImage,
+        buffer: CVPixelBuffer,
+        elapsed: CFTimeInterval
+    ) -> CMSampleBuffer? {
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
 

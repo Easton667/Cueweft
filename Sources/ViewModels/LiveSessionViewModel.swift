@@ -175,8 +175,11 @@ final class LiveSessionViewModel: ObservableObject {
             guard let self, !self.isRecognitionPaused else { return }
             self.publishPartialText(text)
         }
+        let pendingMicSamples = DispatchSemaphore(value: 48)
         speechRecognizer.onMicrophoneBuffer = { [weak self] buffer in
-            Task { @MainActor in
+            guard pendingMicSamples.wait(timeout: .now()) == .success else { return }
+            Task { @MainActor [weak self] in
+                defer { pendingMicSamples.signal() }
                 self?.speakerDiarization.append(buffer)
             }
         }

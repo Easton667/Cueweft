@@ -6,11 +6,6 @@ import FoundationModels
 @MainActor
 final class AppleIntelligenceProvider: TextAIProviding {
 
-    private var summarizeSession: LanguageModelSession?
-    private var polishSession: LanguageModelSession?
-    private var segmentationSession: LanguageModelSession?
-    private var explainSession: LanguageModelSession?
-
     func summarize(_ text: String) async throws -> String? {
         // 每次摘要使用独立会话，避免此前摘要的提示与结果占用本次上下文。
         let session = LanguageModelSession(instructions: Instructions { AISummaryPrompt.system })
@@ -21,7 +16,7 @@ final class AppleIntelligenceProvider: TextAIProviding {
     }
 
     func polish(_ text: String, targetLanguage: String) async throws -> String? {
-        let response = try await polishSessionValue().respond(
+        let response = try await makePolishSession().respond(
             to: """
             目标语言是\(targetLanguage)。下面这段文本已经是目标语言的译文，请保持\(targetLanguage)不变，
             只把表达改得更自然、口语化。严禁翻译成其他语言，严禁改写回原始语言：
@@ -33,7 +28,7 @@ final class AppleIntelligenceProvider: TextAIProviding {
     }
 
     func segment(_ text: String, context: String?) async throws -> String? {
-        let response = try await segmentationSessionValue().respond(
+        let response = try await makeSegmentationSession().respond(
             to: AISegmentationPrompt.userMessage(text: text, context: context),
             options: GenerationOptions(temperature: 0.1)
         )
@@ -49,7 +44,7 @@ final class AppleIntelligenceProvider: TextAIProviding {
     }
 
     func explainWord(_ word: String, sentence: String, outputLanguage: String) async throws -> String? {
-        let response = try await explainSessionValue().respond(
+        let response = try await makeExplainSession().respond(
             to: """
             选中的单词或短语：\(word)
             所在句子：\(sentence)
@@ -67,9 +62,8 @@ final class AppleIntelligenceProvider: TextAIProviding {
 
     // MARK: - 私有
 
-    private func polishSessionValue() -> LanguageModelSession {
-        if let polishSession { return polishSession }
-        let session = LanguageModelSession(
+    private func makePolishSession() -> LanguageModelSession {
+        LanguageModelSession(
             instructions: Instructions {
                 "你是译文润色助手。输入文本已经是目标语言的译文。"
                 "只改进表达，使其自然、口语化，必须保持输入文本的语言不变。"
@@ -77,34 +71,23 @@ final class AppleIntelligenceProvider: TextAIProviding {
                 "只输出润色后的纯文本：不要解释、引号、星号或任何格式符号。"
             }
         )
-        session.prewarm()
-        polishSession = session
-        return session
     }
 
-    private func segmentationSessionValue() -> LanguageModelSession {
-        if let segmentationSession { return segmentationSession }
-        let session = LanguageModelSession(
+    private func makeSegmentationSession() -> LanguageModelSession {
+        LanguageModelSession(
             instructions: Instructions {
                 AISegmentationPrompt.system
             }
         )
-        session.prewarm()
-        segmentationSession = session
-        return session
     }
 
-    private func explainSessionValue() -> LanguageModelSession {
-        if let explainSession { return explainSession }
-        let session = LanguageModelSession(
+    private func makeExplainSession() -> LanguageModelSession {
+        LanguageModelSession(
             instructions: Instructions {
                 "你是词典助手。用户会给出一个单词和它所在的句子，要求结合语境用指定语言解释该词。"
                 "只输出简洁的纯文本释义，不要翻译整句，不要解释过程或格式符号。"
             }
         )
-        session.prewarm()
-        explainSession = session
-        return session
     }
 }
 

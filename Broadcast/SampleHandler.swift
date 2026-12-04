@@ -26,6 +26,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var pendingPackets: [Data] = []
     /// 最多暂存的音频包数量（约 5 秒）
     private static let maxPendingPackets = 250
+    private static let maxInFlightPackets = 32
+    private var inFlightPackets = 0
 
     // MARK: - 广播生命周期
 
@@ -58,6 +60,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             self.reconnectScheduled = false
             self.heartbeatScheduled = false
             self.pendingPackets.removeAll()
+            self.inFlightPackets = 0
             let oldConnection = self.connection
             self.connection = nil
             self.isConnected = false
@@ -125,6 +128,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         let oldConnection = connection
         connection = nil
         isConnected = false
+        inFlightPackets = 0
         oldConnection?.cancel()
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
@@ -135,7 +139,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
             switch state {
             case .ready:
                 self.isConnected = true
-                self.send(Self.heartbeatPacket, cacheWhenDisconnected: false)
+                self.send(Self.heartbeatPacket, buffersAudio: false)
                 self.flushPendingPackets()
                 self.startHeartbeat()
             case .failed, .cancelled, .waiting:
@@ -155,6 +159,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         guard connection === failedConnection else { return }
         connection = nil
         isConnected = false
+        inFlightPackets = 0
         failedConnection.cancel()
         scheduleReconnect()
     }
@@ -174,7 +179,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 self.heartbeatScheduled = false
                 return
             }
-            self.send(Self.heartbeatPacket, cacheWhenDisconnected: false)
+            self.send(Self.heartbeatPacket, buffersAudio: false)
             self.scheduleHeartbeatTick()
         }
     }
@@ -193,16 +198,27 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
     }
 
-    private func send(_ packet: Data, cacheWhenDisconnected: Bool = true) {
-        guard let connection, isConnected else {
-            if cacheWhenDisconnected { enqueuePending(packet) }
-            return
+    private func send(_ packet: Data, buffersAudio: Bool = true) {
+        if buffersAudio {
+            enqueuePending(packet)
+            flushPendingPackets()
+        } else if let connection, isConnected, inFlightPackets < Self.maxInFlightPackets {
+            sendPacket(packet, through: connection)
         }
+    }
+
+    private func sendPacket(_ packet: Data, through connection: NWConnection) {
+        inFlightPackets += 1
         connection.send(content: packet, completion: .contentProcessed { [weak self, weak connection] error in
-            guard error != nil, let self else { return }
+            guard let self else { return }
             self.queue.async { [weak self, weak connection] in
-                guard let self, let connection else { return }
-                self.disconnectAndRetry(connection)
+                guard let self, let connection, self.connection === connection else { return }
+                self.inFlightPackets -= 1
+                if error != nil {
+                    self.disconnectAndRetry(connection)
+                } else {
+                    self.flushPendingPackets()
+                }
             }
         })
     }
@@ -215,13 +231,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
     }
 
-    /// 重连成功后将断线期间积累的音频按顺序补发
+    /// 等上一批交给网络层后再送新的音频，保持顺序并限制写入积压。
     private func flushPendingPackets() {
-        guard !pendingPackets.isEmpty else { return }
-        let packets = pendingPackets
-        pendingPackets.removeAll()
-        for packet in packets {
-            send(packet)
+        guard let connection, isConnected else { return }
+        while !pendingPackets.isEmpty, inFlightPackets < Self.maxInFlightPackets {
+            sendPacket(pendingPackets.removeFirst(), through: connection)
         }
     }
 

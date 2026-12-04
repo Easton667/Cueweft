@@ -20,7 +20,6 @@ private struct SpeakerProfile {
 
     var captionSpeaker: CaptionSpeaker { CaptionSpeaker(number: index, gender: gender) }
 
-    var displayLabel: String { captionSpeaker.describedName(captionSpeaker.fallbackName) }
 }
 
 /// 实验性本地说话人分离：FluidAudio（Core ML / ANE）流式分析，给字幕提供说话人参考标签。
@@ -30,14 +29,7 @@ final class SpeakerDiarizationService: ObservableObject {
     private var isReady = false
     @Published private(set) var speakerCount = 0
     @Published private(set) var lastChunkSeconds: Double = 0
-    @Published private(set) var realtimeFactor: Double = 0
     @Published private(set) var currentSpeaker: CaptionSpeaker?
-    @Published private(set) var speakerSummaryText = "—"
-    @Published private(set) var thermalStateText = "正常"
-    /// 模型昵称（设置页展示）
-    let modelNickname = "Pyannote 3.1（流式分离）"
-    /// 本地模型占用大小；未下载时显示「未下载」
-    @Published private(set) var modelSizeText = "未下载"
     /// 是否正在下载模型
     @Published private(set) var isPreparingModel = false
 
@@ -48,14 +40,9 @@ final class SpeakerDiarizationService: ObservableObject {
     /// 按 FluidAudio 的 speakerId 累计说话人资料与性别
     private var profiles: [String: SpeakerProfile] = [:]
     private var nextSpeakerIndex = 1
-    private var thermalTask: Task<Void, Never>?
     /// 共用的模型下载任务，避免设置页与录制启动同时写模型目录
     private var prepareTask: Task<Void, Never>?
     private var modelDownloadError: String?
-
-    init() {
-        refreshModelSize()
-    }
 
     /// 每场录制持有独立引擎，模型加载完成时核对录制是否仍有效。
     func start(sessionStart: Date?) async {
@@ -84,7 +71,6 @@ final class SpeakerDiarizationService: ObservableObject {
             }
             isReady = true
             statusText = "运行中（5 秒窗口）"
-            startThermalPolling()
         } catch {
             guard self.engine === engine else { return }
             self.engine = nil
@@ -99,20 +85,17 @@ final class SpeakerDiarizationService: ObservableObject {
             return
         }
         if hasModelOnDisk {
-            refreshModelSize()
             if engine == nil { statusText = "模型已就绪" }
             return
         }
 
         isPreparingModel = true
-        modelSizeText = "下载中…"
         if engine == nil { statusText = "下载本地模型…" }
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.prepareTask = nil
                 self.isPreparingModel = false
-                self.refreshModelSize()
             }
             do {
                 _ = try await DiarizerModels.downloadIfNeeded()
@@ -138,8 +121,6 @@ final class SpeakerDiarizationService: ObservableObject {
     func stop() {
         engine?.stop()
         engine = nil
-        thermalTask?.cancel()
-        thermalTask = nil
         isReady = false
         statusText = "已停止"
         resetSessionMetrics()
@@ -149,11 +130,9 @@ final class SpeakerDiarizationService: ObservableObject {
         spans = []
         profiles = [:]
         nextSpeakerIndex = 1
-        speakerSummaryText = "—"
         speakerCount = 0
         currentSpeaker = nil
         lastChunkSeconds = 0
-        realtimeFactor = 0
     }
 
     /// 姓名分析只使用实际覆盖该时刻的说话人时间片。
@@ -189,40 +168,6 @@ final class SpeakerDiarizationService: ObservableObject {
                 atPath: directory.appendingPathComponent(name).path
             )
         }
-    }
-
-    /// 刷新模型占用大小；目录缺失或只有空壳时显示「未下载」
-    private func refreshModelSize() {
-        guard hasModelOnDisk else {
-            modelSizeText = "未下载"
-            return
-        }
-        let bytes = Self.directorySize(at: DiarizerModels.defaultModelsDirectory())
-        if bytes > 0 {
-            modelSizeText = String(format: "%.1f MB", Double(bytes) / 1_048_576)
-        } else {
-            modelSizeText = "已下载"
-        }
-    }
-
-    /// 递归统计目录占用（模型目录文件很少，同步统计开销可忽略）
-    private nonisolated static func directorySize(at url: URL) -> Int64 {
-        guard let enumerator = FileManager.default.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]
-        ) else { return 0 }
-        var total: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            guard
-                let values = try? fileURL.resourceValues(
-                    forKeys: [.isRegularFileKey, .fileSizeKey]
-                ),
-                values.isRegularFile == true,
-                let size = values.fileSize
-            else { continue }
-            total += Int64(size)
-        }
-        return total
     }
 
     // MARK: - 分离结果
@@ -264,14 +209,9 @@ final class SpeakerDiarizationService: ObservableObject {
         }
         speakerCount = profiles.count
         lastChunkSeconds = update.processingSeconds
-        realtimeFactor = update.realtimeFactor
         if let latestSpan = labeledSpans.max(by: { $0.end < $1.end }) {
             currentSpeaker = latestSpan.speaker
         }
-        speakerSummaryText = profiles.values
-            .sorted { $0.index < $1.index }
-            .map(\.displayLabel)
-            .joined(separator: "、")
         onSpansUpdated?()
     }
 
@@ -280,26 +220,5 @@ final class SpeakerDiarizationService: ObservableObject {
         guard samples.count >= 8 else { return .unknown }
         let sorted = samples.sorted()
         return sorted[sorted.count / 2] < 165 ? .male : .female
-    }
-
-    private func startThermalPolling() {
-        thermalTask?.cancel()
-        thermalTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                self.updateThermalState()
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
-            }
-        }
-    }
-
-    private func updateThermalState() {
-        switch ProcessInfo.processInfo.thermalState {
-        case .nominal: thermalStateText = "正常"
-        case .fair: thermalStateText = "偏热"
-        case .serious: thermalStateText = "较热"
-        case .critical: thermalStateText = "过热"
-        @unknown default: thermalStateText = "未知"
-        }
     }
 }

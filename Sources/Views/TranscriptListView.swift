@@ -31,11 +31,11 @@ struct TranscriptListView: View {
                         }
                         .onDelete(perform: isSelecting ? nil : deleteRows)
                     }
+                    .softVerticalScrollEdges()
                 }
             }
             .navigationTitle(isSelecting ? "已选 \(selectedIDs.count) 项" : "历史")
             .navigationBarTitleDisplayMode(.inline)
-            .softTopEdgeEffect()
             .toolbar {
                 if !store.sessions.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -202,6 +202,7 @@ private struct TranscriptDetailView: View {
     @State private var summaryProgress: String?
     @State private var summaryError: String?
     @State private var revealSummary = false
+    @State private var summaryTextRequest: TextSelectionRequest?
     /// 单词释义弹窗
     @State private var wordLookupRequest: WordLookupRequest?
 
@@ -219,9 +220,22 @@ private struct TranscriptDetailView: View {
                 let snapshot = session
                 LazyVStack(spacing: 0) {
                     if let summary = snapshot.summary {
-                        TranscriptSummaryCard(summary: summary)
-                            .id("history-summary")
-                            .transition(.blurReplace)
+                        let pair = TranslationLanguagePair(
+                            source: Locale.Language(identifier: snapshot.sourceLanguageIdentifier),
+                            target: Locale.Language(identifier: snapshot.targetLanguageIdentifier)
+                        )
+                        TranscriptSummaryCard(summary: summary) {
+                            summaryTextRequest = TextSelectionRequest(title: "选择摘要文本", text: summary, languagePair: pair)
+                        } onTranslate: { text in
+                            summaryTextRequest = TextSelectionRequest(
+                                title: text == summary ? "摘要翻译" : "选词翻译",
+                                text: text,
+                                languagePair: pair,
+                                translatesOnOpen: true
+                            )
+                        }
+                        .id("history-summary")
+                        .transition(.blurReplace)
                     }
                     ForEach(Array(snapshot.segments.enumerated()), id: \.element.id) { index, segment in
                         let previousSpeaker = index > 0 ? snapshot.segments[index - 1].speaker : nil
@@ -235,6 +249,7 @@ private struct TranscriptDetailView: View {
                 }
                 .padding(.vertical, 12)
             }
+            .softVerticalScrollEdges()
             .onChange(of: revealSummary) { _, _ in
                 proxy.scrollTo("history-summary", anchor: .top)
             }
@@ -254,7 +269,7 @@ private struct TranscriptDetailView: View {
         .background(Color(.systemBackground))
         .navigationTitle("会话详情")
         .navigationBarTitleDisplayMode(.inline)
-        .softTopEdgeEffect()
+        .sheet(item: $summaryTextRequest) { TextSelectionSheet(request: $0) }
         .sheet(item: $wordLookupRequest) { request in
             WordLookupCard(request: request)
                 .presentationDetents([.height(300), .medium])

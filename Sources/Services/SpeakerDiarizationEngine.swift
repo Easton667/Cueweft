@@ -9,12 +9,12 @@ final class SpeakerDiarizationEngine {
         /// speakerId -> 该窗口内估计到的基频样本（Hz）
         let pitchBySpeaker: [String: [Double]]
         let processingSeconds: Double
-        let realtimeFactor: Double
     }
 
     var onUpdate: (@MainActor (Update) -> Void)?
 
     private let queue = DispatchQueue(label: "com.example.sublingo.diarizer", qos: .utility)
+    private let pendingAudio = DispatchSemaphore(value: 96)
     private var manager: DiarizerManager?
     private var stream: AudioStream?
 
@@ -60,9 +60,11 @@ final class SpeakerDiarizationEngine {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        queue.async { [weak self] in
-            guard let self, let stream = self.stream else { return }
-            try? stream.write(from: buffer)
+        guard pendingAudio.wait(timeout: .now()) == .success else { return }
+        queue.async { [weak self, pendingAudio] in
+            defer { pendingAudio.signal() }
+            guard let stream = self?.stream else { return }
+            autoreleasepool { try? stream.write(from: buffer) }
         }
     }
 
@@ -86,7 +88,6 @@ final class SpeakerDiarizationEngine {
             )
             // 基频估计也计入处理耗时，指标更接近真实开销
             let processing = Date().timeIntervalSince(started)
-            let audioDuration = Double(chunk.count) / 16_000.0
             let spans = result.segments
                 .filter { !$0.speakerId.isEmpty }
                 .map { segment in
@@ -100,8 +101,7 @@ final class SpeakerDiarizationEngine {
             let update = Update(
                 spans: spans,
                 pitchBySpeaker: pitchBySpeaker,
-                processingSeconds: processing,
-                realtimeFactor: processing > 0 ? audioDuration / processing : 0
+                processingSeconds: processing
             )
             DispatchQueue.main.async { [weak self] in
                 self?.onUpdate?(update)

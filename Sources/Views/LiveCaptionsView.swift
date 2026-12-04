@@ -17,7 +17,7 @@ struct LiveCaptionsView: View {
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State var captionReveal = LiveCaptionReveal()
-    @State var transcriptPosition = ScrollPosition(idType: UUID.self)
+    @State var followScrollTask: Task<Void, Never>?
     @State var scrollLock: CaptionScrollLock = .off
     @State var isTranscriptUserScrolling = false
     @State var isScrollLockHandleVisible = false
@@ -30,6 +30,7 @@ struct LiveCaptionsView: View {
     @State var systemPanelRequestTask: Task<Void, Never>?
     /// 单词释义弹窗
     @State var wordLookupRequest: WordLookupRequest?
+    @State var liveTextSelection: TextSelectionRequest?
 
     var body: some View {
         GeometryReader { proxy in
@@ -56,6 +57,7 @@ struct LiveCaptionsView: View {
             .onDisappear {
                 resetScrollLockPresentation()
             }
+            .sheet(item: $liveTextSelection) { TextSelectionSheet(request: $0) }
             .sheet(item: $wordLookupRequest) { request in
                 WordLookupCard(request: request)
                     .presentationDetents([.height(300), .medium])

@@ -29,6 +29,8 @@ final class SpeechRecognizerService: SpeechRecognizing {
     private var analyzerFormat: AVAudioFormat?
     /// 外部音频重采样放到后台串行队列，避免每个音频包占用主线程
     private let externalAudioQueue = DispatchQueue(label: "com.example.sublingo.external.audio", qos: .userInitiated)
+    private static let audioBufferLimit = 200
+    private let pendingConversion = DispatchSemaphore(value: SpeechRecognizerService.audioBufferLimit)
     private var externalConverterBox = ExternalAudioConverter()
 
     private var generation = 0
@@ -124,14 +126,13 @@ final class SpeechRecognizerService: SpeechRecognizing {
                 submitSegment(trailing, audioStart: nil)
             }
         }
-        resetEngine(cancelAnalyzer: !isRunning, deactivateAudioSession: true)
+        resetEngine(deactivateAudioSession: true)
     }
 
     // MARK: - 系统共享音频
 
     func startExternalAudio(sessionStartedAt: Date) async {
         stopExternalAudio(preserveBufferedAudio: true)
-        externalConverterBox = ExternalAudioConverter()
         let generation = self.generation
         do {
             try await startAnalysis(generation: generation)
@@ -171,7 +172,6 @@ final class SpeechRecognizerService: SpeechRecognizing {
     /// 广播期间主 App 在后台，保活播放器仍需要这个会话来避免被系统挂起。
     private func stopExternalAudio(preserveBufferedAudio: Bool = false) {
         resetEngine(
-            cancelAnalyzer: true,
             deactivateAudioSession: false,
             preserveBufferedAudio: preserveBufferedAudio
         )
@@ -183,17 +183,21 @@ final class SpeechRecognizerService: SpeechRecognizing {
         guard isExternalAudioRunning, let continuation = inputContinuation, let targetFormat = analyzerFormat else {
             externalAudioBacklog.append((buffer, Date()))
             // 最多缓存约 4.5 秒音频：识别模型准备期间不丢开头，也不会无限增长
-            if externalAudioBacklog.count > 200 {
-                externalAudioBacklog.removeFirst(externalAudioBacklog.count - 200)
+            if externalAudioBacklog.count > Self.audioBufferLimit {
+                externalAudioBacklog.removeFirst(externalAudioBacklog.count - Self.audioBufferLimit)
             }
             return
         }
 
         // 重采样在后台串行队列完成，保持音频顺序且不阻塞主线程
+        guard pendingConversion.wait(timeout: .now()) == .success else { return }
         let converterBox = externalConverterBox
-        externalAudioQueue.async {
-            guard let converted = converterBox.convert(buffer, to: targetFormat) else { return }
-            continuation.yield(AnalyzerInput(buffer: converted))
+        externalAudioQueue.async { [pendingConversion] in
+            defer { pendingConversion.signal() }
+            autoreleasepool {
+                guard let converted = converterBox.convert(buffer, to: targetFormat) else { return }
+                continuation.yield(AnalyzerInput(buffer: converted))
+            }
         }
     }
 
@@ -253,7 +257,10 @@ final class SpeechRecognizerService: SpeechRecognizing {
         try? await analyzer.prepareToAnalyze(in: format)
         guard isCurrent(generation) else { return }
 
-        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+        // 识别器落后时保留近期音频，避免待分析的 PCM 持续积压。
+        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(
+            bufferingPolicy: .bufferingNewest(Self.audioBufferLimit)
+        )
         analyzerFormat = format
         inputContinuation = continuation
         sessionStartDate = Date()
@@ -324,18 +331,18 @@ final class SpeechRecognizerService: SpeechRecognizing {
     // MARK: - 收尾
 
     private func tearDown() {
-        resetEngine(cancelAnalyzer: true, deactivateAudioSession: true)
+        resetEngine(deactivateAudioSession: true)
     }
 
     /// 统一释放识别会话资源，避免停止 / 收尾 / 外部音频三条路径各写一遍
     private func resetEngine(
-        cancelAnalyzer: Bool,
         deactivateAudioSession: Bool,
         preserveBufferedAudio: Bool = false
     ) {
         generation += 1
         isRunning = false
         isExternalAudio = preserveBufferedAudio
+        externalConverterBox = ExternalAudioConverter()
         if !preserveBufferedAudio {
             externalAudioBacklog.removeAll()
         }
@@ -354,16 +361,11 @@ final class SpeechRecognizerService: SpeechRecognizing {
             isTapInstalled = false
         }
 
-        let analyzer = self.analyzer
-        Task {
-            if cancelAnalyzer {
-                await analyzer?.cancelAndFinishNow()
-            } else {
-                try? await analyzer?.finalizeAndFinishThroughEndOfInput()
-            }
+        if let analyzer {
+            // 尾句已经提交，结果流已取消，可以直接释放未消费的音频。
+            Task { await analyzer.cancelAndFinishNow() }
         }
-
-        self.analyzer = nil
+        analyzer = nil
         analyzerFormat = nil
         if deactivateAudioSession, hasMicrophoneAudioSession {
             hasMicrophoneAudioSession = false

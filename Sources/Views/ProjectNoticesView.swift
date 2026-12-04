@@ -10,6 +10,7 @@ struct ProjectNoticesView: View {
                 NoticeTextView(title: "隐私与数据使用", resource: "PrivacyAndServices")
             }
         }
+        .softVerticalScrollEdges()
         .navigationTitle("许可与隐私")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -28,6 +29,7 @@ private struct NoticeTextView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
         }
+        .softVerticalScrollEdges()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task {

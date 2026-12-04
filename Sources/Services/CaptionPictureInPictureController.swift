@@ -2,7 +2,6 @@ import AVFoundation
 import AVKit
 import QuartzCore
 import UIKit
-
 /// 字幕画中画：把最新字幕渲染成视频帧，经 AVSampleBufferDisplayLayer 送入系统画中画窗口。
 /// 优先使用视频通话内容源（窗口支持双指缩放），系统拒绝时自动退回样本缓冲内容源。
 /// 受系统限制，无法“启动即进入画中画”，需用户点击触发。
@@ -20,7 +19,6 @@ final class CaptionPictureInPictureController: NSObject {
 
     private var isActive = false
     private var startStage = StartStage.idle
-
     var isRequested: Bool {
         isActive || startStage != .idle || shapeRestartTask != nil
     }
@@ -48,6 +46,8 @@ final class CaptionPictureInPictureController: NSObject {
     }
 
     private let displayView = PiPDisplayView()
+    private let captionRenderer = PiPCaptionRenderer()
+    private var renderRetry: Task<Void, Never>?
     private var displayLayer: AVSampleBufferDisplayLayer { displayView.displayLayer }
     /// 视频通话内容控制器：系统按它呈现的窗口支持双指缩放（iPad）
     private var videoCallViewController: AVPictureInPictureVideoCallViewController?
@@ -227,45 +227,54 @@ final class CaptionPictureInPictureController: NSObject {
         possibleObservation = nil
         pipController?.delegate = nil
         pipController = nil
+        renderRetry?.cancel()
+        renderRetry = nil
         renderedContent = nil
-        displayLayer.flush()
+        displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        captionRenderer.reset()
         displayView.removeFromSuperview()
         videoCallViewController = nil
     }
 
-    /// 更新画中画内容（仅在画中画激活时渲染）
     func update(original: String, translated: String?) {
         lastContent = CaptionFrame(original: original, translated: translated)
-        guard isActive else { return }
-        render(original: original, translated: translated)
+        if isActive { renderLatestIfNeeded() }
     }
 
-    /// 设置变化后按当前内容立即重绘（如字号调节）
+    /// 字号变化时强制重绘。
     func refresh() {
         guard isActive else { return }
-        render(original: lastContent?.original ?? "", translated: lastContent?.translated)
+        renderedContent = nil
+        renderLatestIfNeeded()
     }
 
-    // MARK: - 渲染
-
-    private func renderLatestIfNeeded() {
+    private func renderLatestIfNeeded(allowsRetry: Bool = true) {
         let content = lastContent ?? CaptionFrame(original: "SubLingo", translated: nil)
-        guard renderedContent != content || displayLayer.status == .failed else { return }
-        render(original: content.original, translated: content.translated)
-    }
-
-    private func render(original: String, translated: String?) {
-        updateDisplayLayout(for: shape.renderSize)
-        let scales = fontScaleProvider?() ?? (original: 1, translated: 1)
-        guard let sampleBuffer = PiPCaptionRenderer.frame(
-            original: original,
-            translated: translated,
-            shape: shape,
-            scales: scales,
-            elapsed: CACurrentMediaTime() - playbackAnchor
-        ) else { return }
         if displayLayer.status == .failed {
             displayLayer.flush()
+            renderedContent = nil
+        }
+        guard renderedContent != content else { return }
+        updateDisplayLayout(for: shape.renderSize)
+        let scales = fontScaleProvider?() ?? (original: 1, translated: 1)
+        guard let sampleBuffer = autoreleasepool(invoking: {
+            captionRenderer.frame(
+                original: content.original,
+                translated: content.translated,
+                shape: shape,
+                scales: scales,
+                elapsed: CACurrentMediaTime() - playbackAnchor
+            )
+        }) else {
+            // 池已满时只补绘最新一帧，同一时刻最多等待一次。
+            guard allowsRetry, isActive, renderRetry == nil else { return }
+            renderRetry = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !Task.isCancelled else { return }
+                self.renderRetry = nil
+                self.renderLatestIfNeeded(allowsRetry: false)
+            }
+            return
         }
         // 实时字幕不需要等待时间戳，立即显示最新一帧
         CMSetAttachment(
@@ -275,7 +284,7 @@ final class CaptionPictureInPictureController: NSObject {
             attachmentMode: kCMAttachmentMode_ShouldPropagate
         )
         displayLayer.enqueue(sampleBuffer)
-        renderedContent = CaptionFrame(original: original, translated: translated)
+        renderedContent = content
     }
 
     /// 视频通话内容源由系统铺满窗口；样本缓冲内容源需要按视频宽高比在宿主视图内居中

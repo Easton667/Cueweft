@@ -5,6 +5,7 @@ import UIKit
 /// 把句子拆成可点击单词的文本视图：单击查词，横向滑动可选中一组单词并翻译
 struct WordFlowText: View {
     let text: String
+    var font: Font = .body
     var onWordTap: (String) -> Void
 
     @State private var wordFrames: [Int: CGRect] = [:]
@@ -40,7 +41,7 @@ struct WordFlowText: View {
                 }
             }
         }
-        .font(.body)
+        .font(font)
         .foregroundStyle(.primary)
         .coordinateSpace(name: coordinateSpace)
         .onPreferenceChange(WordFramePreferenceKey.self) { wordFrames = $0 }
@@ -72,14 +73,10 @@ struct WordFlowText: View {
     private func finishSelection(pieces: [WordPiece]) {
         defer { resetSelection() }
         guard let range = selection, range.lowerBound != range.upperBound else { return }
-        // 按原文拼接，中文等无空格语言不额外插入空格。
-        let phrase = pieces
-            .filter { piece in
-                guard let index = piece.wordIndex else { return false }
-                return range.contains(index)
-            }
-            .map(\.text)
-            .joined()
+        // 保留两端之间的原文，包括分词器未标作单词的数字和符号。
+        guard let first = pieces.firstIndex(where: { $0.wordIndex == range.lowerBound }),
+              let last = pieces.lastIndex(where: { $0.wordIndex == range.upperBound }) else { return }
+        let phrase = pieces[first...last].map(\.text).joined()
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !phrase.isEmpty { onWordTap(phrase) }
     }

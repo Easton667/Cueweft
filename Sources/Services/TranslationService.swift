@@ -37,6 +37,7 @@ final class TranslationService: TextTranslating {
     private var sessionToken = 0
     private var requestedPair: TranslationLanguagePair?
     private var attachedPair: TranslationLanguagePair?
+    private static let pendingLimit = 48
     private var pendingItems: [PendingItem] = []
     private var waitTimeouts: [UUID: Task<Void, Never>] = [:]
     private var isProcessing = false
@@ -88,6 +89,10 @@ final class TranslationService: TextTranslating {
         guard !trimmed.isEmpty else { return nil }
         return await withCheckedContinuation { continuation in
             let id = UUID()
+            // 下载语言包或翻译变慢时，为最新字幕留出空间。被移除的译文可手动重试。
+            if pendingItems.count >= Self.pendingLimit, let oldest = pendingItems.first {
+                expireWaitingItem(oldest.id)
+            }
             pendingItems.append(PendingItem(id: id, text: trimmed, pair: pair, continuation: continuation))
             scheduleWaitTimeout(for: id)
             processNextIfIdle()
@@ -107,7 +112,7 @@ final class TranslationService: TextTranslating {
     }
 
     private func expireWaitingItem(_ id: UUID) {
-        waitTimeouts.removeValue(forKey: id)
+        waitTimeouts.removeValue(forKey: id)?.cancel()
         guard let index = pendingItems.firstIndex(where: { $0.id == id }) else { return }
         let item = pendingItems.remove(at: index)
         item.continuation.resume(returning: nil)

@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// 单条字幕行：原文 + 译文（长按可拷贝 / AI 润色）
 struct CaptionSegmentRow: View {
@@ -16,6 +15,7 @@ struct CaptionSegmentRow: View {
     var onWordTap: ((_ word: String, _ sentence: String) -> Void)? = nil
     let speaker: CaptionSpeaker?
 
+    @State private var textSelectionRequest: TextSelectionRequest?
     @State private var translationReveal: LiveCaptionReveal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -51,6 +51,10 @@ struct CaptionSegmentRow: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
             .captionAccentLine(accentLineColor, isVisible: !showsTranslation)
+            .contentShape(Rectangle())
+            .onLongPressGesture {
+                textSelectionRequest = TextSelectionRequest(title: "选择原文", text: segment.originalText)
+            }
 
             if showsTranslation {
                 translationContent
@@ -61,35 +65,12 @@ struct CaptionSegmentRow: View {
         .padding(.vertical, 10)
         .captionBubbleStyle()
         .driveCaptionReveal($translationReveal, text: segment.displayTranslatedText ?? "", reduceMotion: reduceMotion)
-        .contextMenu {
-            Button {
-                UIPasteboard.general.string = segment.originalText
-            } label: {
-                Label("拷贝原文", systemImage: "doc.on.doc")
-            }
-            if showsTranslation, let translated = segment.displayTranslatedText {
-                Button {
-                    UIPasteboard.general.string = translated
-                } label: {
-                    Label("拷贝译文", systemImage: "character.bubble")
-                }
-                if let onPolishRequest {
-                    Button {
-                        onPolishRequest()
-                    } label: {
-                        Label(
-                            segment.polishedText == nil ? "AI 润色译文" : "重新润色",
-                            systemImage: "sparkles"
-                        )
-                    }
-                }
-            } else if showsTranslation, showTranslationFailure, let onRetryTranslation {
-                Button {
-                    onRetryTranslation()
-                } label: {
-                    Label("重试翻译", systemImage: "arrow.clockwise")
-                }
-            }
+        .sheet(item: $textSelectionRequest) { request in
+            TextSelectionSheet(
+                request: request,
+                polishTitle: segment.polishedText == nil ? "AI 润色译文" : "重新润色",
+                onPolish: showsTranslation && segment.displayTranslatedText != nil ? onPolishRequest : nil
+            )
         }
     }
 
@@ -100,15 +81,21 @@ struct CaptionSegmentRow: View {
     @ViewBuilder
     private var translationContent: some View {
         if let translated = segment.displayTranslatedText {
-            if segment.polishedText != nil {
-                polishedCard(translated)
-            } else {
-                LiveCaptionText(text: translated, reveal: translationReveal)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .captionAccentLine(accentLineColor)
+            Group {
+                if segment.polishedText != nil {
+                    polishedCard(translated)
+                } else {
+                    LiveCaptionText(text: translated, reveal: translationReveal)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .captionAccentLine(accentLineColor)
+                }
+            }
+            .contentShape(Rectangle())
+            .onLongPressGesture {
+                textSelectionRequest = TextSelectionRequest(title: "选择译文", text: translated)
             }
         } else if isTranslationPending {
             // 为异步译文预留一行，常见的短译文出现时卡片无需再增高。

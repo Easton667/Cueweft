@@ -2,7 +2,15 @@ import SwiftUI
 
 // MARK: - 实时字幕气泡、逐字吐字与分段列表
 
+private struct TranscriptScrollGeometry: Equatable {
+    let contentHeight: CGFloat
+    let viewportHeight: CGFloat
+    let distanceToBottom: CGFloat
+}
+
 extension LiveCaptionsView {
+    private static let transcriptBottom = "transcript-bottom"
+
 
     /// 实时字幕与已确认的字幕共用卡片和说话人样式。
     private func liveBubble(
@@ -40,83 +48,116 @@ extension LiveCaptionsView {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .captionBubbleStyle()
+        .onLongPressGesture {
+            let text = viewModel.liveDisplayText
+            guard !text.isEmpty else { return }
+            liveTextSelection = TextSelectionRequest(title: "选择实时字幕", text: text)
+        }
         .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: hasPrevious)
     }
 
     // MARK: 分段记录
 
     func segmentList(isLandscape: Bool) -> some View {
-        ScrollView {
-            let segments = viewModel.segments
-            let showsLiveBubble = !viewModel.liveDisplayText.isEmpty
-                || viewModel.state == .listening
-                || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast)
+        ScrollViewReader { proxy in
+            ScrollView {
+                transcriptContent
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.top, for: .alignment)
+            .onChange(of: canFollowLatestCaption, initial: true) { _, follows in
+                if follows {
+                    followLatestCaption(with: proxy)
+                } else {
+                    followScrollTask?.cancel()
+                    followScrollTask = nil
+                }
+            }
+            .onScrollPhaseChange { _, phase in
+                updateScrollLockVisibility(for: phase)
+            }
+            .onScrollGeometryChange(for: TranscriptScrollGeometry.self) { geometry in
+                let bottom = geometry.contentSize.height + geometry.contentInsets.bottom
+                let visibleBottom = geometry.contentOffset.y + geometry.containerSize.height
+                let scrolls = bottom + geometry.contentInsets.top > geometry.containerSize.height
+                return TranscriptScrollGeometry(
+                    contentHeight: bottom,
+                    viewportHeight: geometry.containerSize.height,
+                    distanceToBottom: scrolls ? max(0, bottom - visibleBottom) : 0
+                )
+            } action: { before, after in
+                if before.distanceToBottom >= 16, after.distanceToBottom < 16 {
+                    unlockWhenUserReachesBottom()
+                }
+                guard after.distanceToBottom > 1,
+                      before.contentHeight != after.contentHeight || before.viewportHeight != after.viewportHeight else { return }
+                followLatestCaption(with: proxy)
+            }
+            .onAppear {
+                if viewModel.state != .listening { resetScrollLock() }
+            }
+            .onDisappear {
+                followScrollTask?.cancel()
+                followScrollTask = nil
+            }
+            .task(id: scrollLock) {
+                await finishScrollLockAtDeadline()
+            }
+            .onChange(of: viewModel.sessionID) { _, _ in
+                resetScrollLock()
+            }
+            .onChange(of: viewModel.state) { _, state in
+                if state != .listening { resetScrollLock() }
+            }
+            .softVerticalScrollEdges()
+            .overlay(alignment: .trailing) {
+                if viewModel.state == .listening {
+                    autoScrollLockControl
+                        .padding(.trailing, 4)
+                        .padding(.bottom, isLandscape ? 96 : 120)
+                }
+            }
+        }
+    }
+
+    private var transcriptContent: some View {
+        let segments = viewModel.segments
+        let showsLiveBubble = !viewModel.liveDisplayText.isEmpty
+            || viewModel.state == .listening
+            || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast)
+        return VStack(spacing: 0) {
             LazyVStack(spacing: 0) {
                 ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
                     let previousSpeaker = index > 0 ? transcriptSpeaker(for: segments[index - 1]) : nil
                     committedCaptionRow(segment, after: previousSpeaker, hasPrevious: index > 0)
                 }
-
-                if showsLiveBubble {
-                    liveBubble(
-                        after: segments.last.flatMap { transcriptSpeaker(for: $0) },
-                        hasPrevious: !segments.isEmpty
-                    )
-                }
-
-                Color.clear
-                    .frame(height: segments.isEmpty && !showsLiveBubble ? 1 : 11)
             }
-            .padding(.vertical, 12)
-        }
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.top, for: .alignment)
-        .scrollPosition($transcriptPosition)
-        .onChange(of: canFollowLatestCaption, initial: true) { _, canFollow in
-            updateTranscriptFollowing(canFollow)
-        }
-        .onScrollPhaseChange { _, phase in
-            updateScrollLockVisibility(for: phase)
-        }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentSize.height <= geometry.visibleRect.height
-                || geometry.contentSize.height - geometry.visibleRect.maxY < 16
-        } action: { wasAtBottom, isAtBottom in
-            if !wasAtBottom, isAtBottom { unlockWhenUserReachesBottom() }
-        }
-        .onAppear {
-            if viewModel.state != .listening { resetScrollLock() }
-        }
-        .task(id: scrollLock) {
-            await finishScrollLockAtDeadline()
-        }
-        .onChange(of: viewModel.sessionID) { _, _ in
-            resetScrollLock()
-        }
-        .onChange(of: viewModel.state) { _, state in
-            if state != .listening { resetScrollLock() }
-        }
-        // 让上下两条安全区栏共用系统的柔和滚动边缘。
-        .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-        .overlay(alignment: .trailing) {
-            if viewModel.state == .listening {
-                autoScrollLockControl
-                    .padding(.trailing, 4)
-                    .padding(.bottom, isLandscape ? 96 : 120)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.30), value: segments.last?.id)
+
+            // 实时气泡和底部锚点保持在惰性列表外，换行时立即参与布局。
+            if showsLiveBubble {
+                liveBubble(
+                    after: segments.last.flatMap { transcriptSpeaker(for: $0) },
+                    hasPrevious: !segments.isEmpty
+                )
             }
+
+            Color.clear.frame(height: segments.isEmpty && !showsLiveBubble ? 13 : 23)
+                .id(Self.transcriptBottom)
         }
+        .padding(.top, 12)
     }
 
-    private func updateTranscriptFollowing(_ canFollow: Bool) {
-        guard canFollow else {
-            transcriptPosition.isPositionedByUser = true
-            return
-        }
-        // 跟随时保持底边位置，实时气泡换行和译文回填由系统随布局滚动。
-        var transaction = Transaction(animation: reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.82))
-        transaction.disablesAnimations = reduceMotion
-        withTransaction(transaction) {
-            transcriptPosition.scrollTo(edge: .bottom)
+    private func followLatestCaption(with proxy: ScrollViewProxy) {
+        guard canFollowLatestCaption, followScrollTask == nil else { return }
+        followScrollTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            followScrollTask = nil
+            guard canFollowLatestCaption else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.20)) {
+                proxy.scrollTo(Self.transcriptBottom, anchor: .bottom)
+            }
         }
     }
 
@@ -150,7 +191,7 @@ extension LiveCaptionsView {
         )
         .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: hasPrevious)
         .id(segment.id)
-        .transition(.opacity)
+        .transition(.asymmetric(insertion: .opacity, removal: .identity))
     }
 
     private func polish(_ segment: CaptionSegment) {
