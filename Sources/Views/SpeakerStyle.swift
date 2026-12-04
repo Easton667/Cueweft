@@ -6,8 +6,8 @@ enum CaptionSpeakerStyle {
     }
 
     static func continuesTurn(_ speaker: CaptionSpeaker?, after previous: CaptionSpeaker?) -> Bool {
-        guard let speaker, let previous, speaker.number == previous.number else { return false }
-        return usesPinkAccent(speaker) == usesPinkAccent(previous)
+        guard let speaker, let previous else { return false }
+        return speaker.number == previous.number
     }
 
     /// 同一个临时编号出现相互冲突的声别时，只显示编号，避免沿用上一个人的名字。

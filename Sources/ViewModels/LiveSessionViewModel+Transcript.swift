@@ -71,19 +71,23 @@ extension LiveSessionViewModel {
         text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
     }
 
-    func handleFinalSegment(_ text: String, startTime: TimeInterval) {
+    var captionLengthLimit: Int {
+        let language = sourceIdentifier.split(separator: "-").first
+        return language == "zh" || language == "ja" || language == "ko" ? 72 : 144
+    }
+
+    func handleFinalSegment(_ text: String, startTime: TimeInterval, duration: TimeInterval) {
         // 系统识别定稿后，已完整的句子可直接翻译。
         resetPartialPreview()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.containsSpeechContent(trimmed) else { return }
 
         // 暂停时落下已识别的尾句，实时气泡继续保持暂停提示。
+        let chunk = PendingSpeechChunk(text: trimmed, startTime: startTime, duration: duration)
         guard !isRecognitionPaused, aiService.isAvailable else {
-            appendCommittedSegment(trimmed, startTime: startTime)
+            commitSentences(Self.fallbackSegments(for: trimmed), from: [chunk])
             return
         }
-
-        let chunk = PendingSpeechChunk(text: trimmed, startTime: startTime)
         if pendingChunks.isEmpty, Self.endsWithSentenceMark(trimmed) {
             commitSentences(Self.fallbackSegments(for: trimmed), from: [chunk])
             return
@@ -96,13 +100,13 @@ extension LiveSessionViewModel {
     }
 
     /// 把最终确定的句子落库，并异步回填译文
-    private func appendCommittedSegment(_ text: String, startTime: TimeInterval) {
+    private func appendCommittedSegment(_ text: String, startTime: TimeInterval, duration: TimeInterval) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.containsSpeechContent(trimmed) else { return }
         let speaker = settings.speakerDiarizationExperiment
-            ? speakerDiarization.speaker(for: startTime, allowsNearbyMatch: false)
+            ? speakerDiarization.speaker(for: startTime, duration: duration)
             : nil
-        let segment = CaptionSegment(originalText: trimmed, startTime: startTime, speaker: speaker)
+        let segment = CaptionSegment(originalText: trimmed, startTime: startTime, duration: duration, speaker: speaker)
         segments.append(segment)
         recentSegmentContext.append(trimmed)
         if recentSegmentContext.count > 3 {
@@ -187,9 +191,9 @@ extension LiveSessionViewModel {
     }
 
     private func commitSentences(_ sentences: [String], from chunks: [PendingSpeechChunk]) {
-        let times = startTimes(for: sentences, chunks: chunks)
-        for (index, sentence) in sentences.enumerated() {
-            appendCommittedSegment(sentence, startTime: times[index])
+        let pieces = sentences.flatMap { CaptionLength.split($0, limit: captionLengthLimit) }
+        for (piece, timing) in zip(pieces, sentenceTimings(for: pieces, chunks: chunks)) {
+            appendCommittedSegment(piece, startTime: timing.start, duration: timing.duration)
         }
     }
 
@@ -212,34 +216,42 @@ extension LiveSessionViewModel {
         return sentences.isEmpty ? [text] : sentences
     }
 
-    /// 根据句子在原文中的位置，映射到所属识别片段的起始时间
-    private func startTimes(for sentences: [String], chunks: [PendingSpeechChunk]) -> [TimeInterval] {
-        let original = chunks.map(\.text).joined()
-        var searchStart = original.startIndex
-        var times: [TimeInterval] = []
-        for sentence in sentences {
-            if searchStart < original.endIndex,
-               let range = original.range(of: sentence, range: searchStart..<original.endIndex) {
-                let offset = original.distance(from: original.startIndex, to: range.lowerBound)
-                times.append(startTime(at: offset, in: chunks))
-                searchStart = range.upperBound
-            } else {
-                times.append(chunks.first?.startTime ?? 0)
-            }
+    /// 将分句位置映射到识别器提供的音频范围。单个识别片段内按字数估算。
+    private func sentenceTimings(
+        for sentences: [String], chunks: [PendingSpeechChunk]
+    ) -> [(start: TimeInterval, duration: TimeInterval)] {
+        // 断句可能调整空格，按可见文字在原识别文本中的顺序定位。
+        let offsets = chunks.map(\.text).joined().enumerated().compactMap { offset, character in
+            character.isWhitespace ? nil : offset
         }
-        return times
+        var consumed = 0
+        return sentences.map { sentence in
+            let count = sentence.reduce(0) { $1.isWhitespace ? $0 : $0 + 1 }
+            guard count > 0, consumed + count <= offsets.count else {
+                return (chunks.last?.startTime ?? 0, 0)
+            }
+            let lower = offsets[consumed]
+            consumed += count
+            let upper = offsets[consumed - 1] + 1
+            let start = timestamp(at: lower, in: chunks, isEnd: false)
+            let end = timestamp(at: upper, in: chunks, isEnd: true)
+            return (start, max(0, end - start))
+        }
     }
 
-    private func startTime(at offset: Int, in chunks: [PendingSpeechChunk]) -> TimeInterval {
-        var cumulative = 0
+    private func timestamp(at offset: Int, in chunks: [PendingSpeechChunk], isEnd: Bool) -> TimeInterval {
+        var consumed = 0
         for chunk in chunks {
             let length = chunk.text.count
-            if offset < cumulative + length {
-                return chunk.startTime
+            guard length > 0 else { continue }
+            let end = consumed + length
+            if offset < end || (isEnd && offset == end) {
+                return chunk.startTime + chunk.duration * Double(offset - consumed) / Double(length)
             }
-            cumulative += length
+            consumed = end
         }
-        return chunks.last?.startTime ?? 0
+        guard let last = chunks.last else { return 0 }
+        return last.startTime + last.duration
     }
 
     func retryTranslation(for segment: CaptionSegment) {

@@ -163,7 +163,9 @@ extension LiveCaptionsView {
 
     private func transcriptSpeaker(for segment: CaptionSegment) -> CaptionSpeaker? {
         guard settings.speakerDiarizationExperiment else { return nil }
-        return segment.speaker ?? speakerDiarization.speaker(for: segment.startTime)
+        return segment.speaker ?? speakerDiarization.speaker(
+            for: segment.startTime, duration: segment.duration ?? 0
+        )
     }
 
     private func inferredName(for speaker: CaptionSpeaker?) -> String? {

@@ -15,6 +15,8 @@ struct CaptionSegment: Identifiable, Codable, Hashable {
     var displayTranslatedText: String? { polishedText ?? translatedText }
     /// 语音开始时间（相对本次会话起点，单位：秒）
     let startTime: TimeInterval
+    /// 新记录保留语音时长；旧记录允许缺失。
+    let duration: TimeInterval?
     /// 生成时间
     let createdAt: Date
 
@@ -24,6 +26,7 @@ struct CaptionSegment: Identifiable, Codable, Hashable {
         translatedText: String? = nil,
         polishedText: String? = nil,
         startTime: TimeInterval,
+        duration: TimeInterval? = nil,
         createdAt: Date = .now,
         speaker: CaptionSpeaker? = nil
     ) {
@@ -32,6 +35,7 @@ struct CaptionSegment: Identifiable, Codable, Hashable {
         self.translatedText = translatedText
         self.polishedText = polishedText
         self.startTime = startTime
+        self.duration = duration
         self.createdAt = createdAt
         self.speaker = speaker
     }

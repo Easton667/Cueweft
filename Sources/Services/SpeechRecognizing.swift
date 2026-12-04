@@ -8,7 +8,7 @@ protocol SpeechRecognizing: AnyObject {
     /// 识别语言
     var locale: Locale { get set }
     /// 识别到一句完整的话（终态结果）
-    var onFinalSegment: ((_ text: String, _ startTime: TimeInterval) -> Void)? { get set }
+    var onFinalSegment: ((_ text: String, _ startTime: TimeInterval, _ duration: TimeInterval) -> Void)? { get set }
     /// 实时部分识别结果（用于打字机式预览）
     var onPartialUpdate: ((_ text: String) -> Void)? { get set }
     /// 麦克风原始缓冲（供说话人分离等旁路分析）

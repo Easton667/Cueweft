@@ -34,7 +34,7 @@ final class LiveSessionViewModel: ObservableObject {
 
     /// 实时气泡展示的完整文本：待整理片段 + 当前实时部分
     var liveDisplayText: String {
-        pendingText + livePartialText
+        CaptionLength.previewTail(pendingText + livePartialText, limit: captionLengthLimit)
     }
     /// 实时气泡占位文案：区分暂停、等待共享音频与正常聆听，便于确认通道是否接上
     var livePlaceholderText: String {
@@ -109,6 +109,7 @@ final class LiveSessionViewModel: ObservableObject {
     struct PendingSpeechChunk {
         let text: String
         let startTime: TimeInterval
+        let duration: TimeInterval
     }
 
     var pendingChunks: [PendingSpeechChunk] = []
@@ -183,8 +184,8 @@ final class LiveSessionViewModel: ObservableObject {
                 self?.speakerDiarization.append(buffer)
             }
         }
-        speechRecognizer.onFinalSegment = { [weak self] text, startTime in
-            self?.handleFinalSegment(text, startTime: startTime)
+        speechRecognizer.onFinalSegment = { [weak self] text, startTime, duration in
+            self?.handleFinalSegment(text, startTime: startTime, duration: duration)
         }
         speechRecognizer.onError = { [weak self] message in
             self?.handleError(message)

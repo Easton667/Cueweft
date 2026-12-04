@@ -135,27 +135,49 @@ final class SpeakerDiarizationService: ObservableObject {
         lastChunkSeconds = 0
     }
 
-    /// 姓名分析只使用实际覆盖该时刻的说话人时间片。
-    func speaker(for time: TimeInterval, allowsNearbyMatch: Bool = true) -> CaptionSpeaker? {
+    /// 按句子范围选择覆盖最多的分组，忽略重叠分析窗内重复出现的同一段语音。
+    func speaker(
+        for start: TimeInterval,
+        duration: TimeInterval,
+        previousAssignment: CaptionSpeaker? = nil
+    ) -> CaptionSpeaker? {
         guard isReady else { return nil }
-        let match: SpeakerSpan?
-        if let exact = spans.last(where: { time >= $0.start && time <= $0.end }) {
-            match = exact
-        } else if allowsNearbyMatch, let nearest = spans.min(by: {
-            Self.distance(from: time, to: $0) < Self.distance(from: time, to: $1)
-        }), Self.distance(from: time, to: nearest) <= 1.5 {
-            match = nearest
-        } else {
-            match = nil
+        if duration <= 0 {
+            return spans.last(where: { start >= $0.start && start < $0.end })?.speaker
         }
-        return match?.speaker
+
+        let end = start + duration
+        let candidates = Dictionary(grouping: spans.filter { $0.end > start && $0.start < end }, by: \.speakerID)
+        let scores = candidates.compactMap { speakerID, spans -> (speaker: CaptionSpeaker, seconds: TimeInterval)? in
+            guard let speaker = profiles[speakerID]?.captionSpeaker else { return nil }
+            let seconds = Self.coveredSeconds(in: spans, start: start, end: end)
+            return (speaker, seconds)
+        }.sorted {
+            $0.seconds == $1.seconds ? $0.speaker.number < $1.speaker.number : $0.seconds > $1.seconds
+        }
+        let minimumCoverage = min(0.25, duration * 0.20)
+        guard let best = scores.first, best.seconds >= minimumCoverage else { return nil }
+
+        let margin = min(0.20, duration * 0.10)
+        if let previousAssignment,
+           let previous = scores.first(where: { $0.speaker.number == previousAssignment.number }),
+           previous.seconds >= minimumCoverage, best.seconds - previous.seconds <= margin {
+            return previous.speaker
+        }
+        return best.speaker
     }
 
-    /// 时间点到时间片的距离；落在片内为 0
-    private static func distance(from time: TimeInterval, to span: SpeakerSpan) -> TimeInterval {
-        if time < span.start { return span.start - time }
-        if time > span.end { return time - span.end }
-        return 0
+    private static func coveredSeconds(in spans: [SpeakerSpan], start: TimeInterval, end: TimeInterval) -> TimeInterval {
+        var covered = 0.0
+        var coveredUntil = start
+        for span in spans.sorted(by: { $0.start < $1.start }) {
+            let upper = min(end, span.end)
+            let lower = max(coveredUntil, span.start)
+            guard upper > lower else { continue }
+            covered += upper - lower
+            coveredUntil = upper
+        }
+        return covered
     }
 
     // MARK: - 模型文件

@@ -8,27 +8,29 @@ final class BroadcastPickerTrigger {
     static let shared = BroadcastPickerTrigger()
     weak var picker: RPSystemBroadcastPickerView?
     /// 正在唤起系统面板：冷却期内忽略重复点击，避免面板延迟时多次点击排队、之后一起弹出
-    private var isTriggering = false
+    private var pendingRequest: UUID?
 
     /// 触发系统共享面板；选择器或内部按钮尚未就绪时在随后几帧内自动重试
-    func trigger() {
-        guard !isTriggering else { return }
-        isTriggering = true
-        attempt(remaining: 12)
+    func trigger(replacingPendingRequest: Bool = false) {
+        guard pendingRequest == nil || replacingPendingRequest else { return }
+        let request = UUID()
+        pendingRequest = request
+        attempt(remaining: 12, request: request)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.isTriggering = false
+            guard let self, self.pendingRequest == request else { return }
+            self.pendingRequest = nil
         }
     }
 
-    private func attempt(remaining: Int) {
-        guard remaining > 0 else { return }
+    private func attempt(remaining: Int, request: UUID) {
+        guard remaining > 0, pendingRequest == request else { return }
         guard let picker,
               picker.window != nil,
               picker.bounds.width > 0,
               let button = Self.findButton(in: picker) else {
             // 选择器可能刚被 SwiftUI 重建，等下一帧再试
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-                self?.attempt(remaining: remaining - 1)
+                self?.attempt(remaining: remaining - 1, request: request)
             }
             return
         }

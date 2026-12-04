@@ -32,9 +32,12 @@ extension LiveSessionViewModel {
     func updateCaptionSpeakers() {
         guard settings.speakerDiarizationExperiment, state == .listening else { return }
         for index in segments.indices.suffix(32) {
-            let time = segments[index].startTime
-            guard let speaker = speakerDiarization.speaker(for: time, allowsNearbyMatch: false),
-                  segments[index].speaker?.number != speaker.number else { continue }
+            let segment = segments[index]
+            guard let speaker = speakerDiarization.speaker(
+                for: segment.startTime,
+                duration: segment.duration ?? 0,
+                previousAssignment: segment.speaker
+            ), segment.speaker != speaker else { continue }
             // 后续窗口若纠正了说话人分组，近期字幕同步换人。
             segments[index].speaker = speaker
         }

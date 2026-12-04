@@ -116,18 +116,16 @@ open Cueweft.xcodeproj
 
 GitHub Actions 默认使用 Release 配置构建无诊断版 `Cueweft-unsigned.ipa`，并检查包内标识、许可和隐私文件。手动运行 CI 并勾选 `diagnostics` 可构建带调试工具的版本。
 
-## 签名与旧版数据
+## 真机签名
 
-| 项目 | 旧版 | Cueweft |
-|---|---|---|
-| 主 App | `com.example.sublingo` | `com.example.cueweft` |
-| ReplayKit 广播 | `com.example.sublingo.broadcast` | `com.example.cueweft.broadcast` |
-| Widget | `com.example.sublingo.widget` | `com.example.cueweft.widget` |
-| App Group | 无 | `group.com.example.cueweft`，用于主 App 和广播扩展的共享容器授权 |
-| 主 App 的默认钥匙串组 | `<AppIdentifierPrefix>.com.example.sublingo` | `<AppIdentifierPrefix>.com.example.cueweft` |
-| API Key 服务名 | `LiveSubtitleTranslator.ai` | `com.example.cueweft.ai` |
+| 项目 | 标识 |
+|---|---|
+| 主 App | `com.example.cueweft` |
+| ReplayKit 广播 | `com.example.cueweft.broadcast` |
+| Widget | `com.example.cueweft.widget` |
+| App Group | `group.com.example.cueweft` |
 
-在 Apple Developer 后台注册三个新版显式 App ID 以及新版 App Group，为主 App 和广播扩展勾选同一个组，并重新生成对应的 provisioning profiles。项目沿用原开发团队设置方式。字幕音频仍通过本机 TCP 传输，新版使用不同的端口，旧版与新版可以分别保留。新版使用独立的数据容器，旧字幕、设置、模型缓存与 API Key 留在旧版中，API Key 需要在新版重新填写。
+在 Apple Developer 后台注册三个显式 App ID 和 App Group。为主 App 和 ReplayKit 广播启用同一个 App Group，再使用相应的 provisioning profiles 签名安装。
 
 ## 说话人分组
 

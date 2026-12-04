@@ -124,7 +124,7 @@ extension LiveSessionViewModel {
         if state == .listening {
             stop()
         }
-        infoMessage = "已停止识别；如果系统仍在共享屏幕，请在控制中心结束共享。"
+        infoMessage = "请在系统面板中停止共享。若未出现面板，可在控制中心结束共享。"
     }
 
     func dismissInfoMessage() {

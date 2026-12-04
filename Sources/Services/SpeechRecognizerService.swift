@@ -15,7 +15,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
 
     // MARK: - 回调
 
-    var onFinalSegment: ((_ text: String, _ startTime: TimeInterval) -> Void)?
+    var onFinalSegment: ((_ text: String, _ startTime: TimeInterval, _ duration: TimeInterval) -> Void)?
     var onPartialUpdate: ((_ text: String) -> Void)?
     var onMicrophoneBuffer: ((AVAudioPCMBuffer) -> Void)?
     var onError: ((_ message: String) -> Void)?
@@ -43,6 +43,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
     private var sessionStartDate = Date()
     private var analysisTimeOffset: TimeInterval = 0
     private var latestPartialText = ""
+    private var latestPartialRange: CMTimeRange?
     private var lastSegmentEnd: TimeInterval = 0
 
     // MARK: - 生命周期（麦克风）
@@ -123,7 +124,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
         if isRunning {
             let trailing = latestPartialText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trailing.isEmpty {
-                submitSegment(trailing, audioStart: nil)
+                submitSegment(trailing, audioRange: latestPartialRange)
             }
         }
         resetEngine(deactivateAudioSession: true)
@@ -295,7 +296,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
                     let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty, !Task.isCancelled else { continue }
                     await self?.receiveResult(
-                        text, isFinal: result.isFinal, audioStart: CMTimeGetSeconds(result.range.start),
+                        text, isFinal: result.isFinal, audioRange: result.range,
                         generation: generation
                     )
                 }
@@ -307,9 +308,9 @@ final class SpeechRecognizerService: SpeechRecognizing {
         }
     }
 
-    private func receiveResult(_ text: String, isFinal: Bool, audioStart: TimeInterval, generation: Int) {
+    private func receiveResult(_ text: String, isFinal: Bool, audioRange: CMTimeRange, generation: Int) {
         guard isCurrent(generation), isRunning else { return }
-        handleResult(text: text, isFinal: isFinal, audioStart: audioStart)
+        handleResult(text: text, isFinal: isFinal, audioRange: audioRange)
     }
 
     private func handleResultsEnded(generation: Int, message: String) {
@@ -318,12 +319,14 @@ final class SpeechRecognizerService: SpeechRecognizing {
     }
 
     /// 结果处理：volatile 用于实时预览，final 落库为一条字幕
-    private func handleResult(text: String, isFinal: Bool, audioStart: TimeInterval) {
+    private func handleResult(text: String, isFinal: Bool, audioRange: CMTimeRange) {
         if isFinal {
             latestPartialText = ""
-            submitSegment(text, audioStart: audioStart)
+            latestPartialRange = nil
+            submitSegment(text, audioRange: audioRange)
         } else {
             latestPartialText = text
+            latestPartialRange = audioRange
             onPartialUpdate?(text)
         }
     }
@@ -347,6 +350,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
             externalAudioBacklog.removeAll()
         }
         latestPartialText = ""
+        latestPartialRange = nil
 
         inputContinuation?.finish()
         inputContinuation = nil
@@ -376,11 +380,14 @@ final class SpeechRecognizerService: SpeechRecognizing {
     // MARK: - 分段提交
 
     /// 段落落库：优先使用识别结果携带的音频时间，缺失时沿用上一段结束时间
-    private func submitSegment(_ text: String, audioStart: TimeInterval?) {
-        let now = Date().timeIntervalSince(sessionStartDate)
-        let elapsedAudio = audioStart.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-        let start = min(elapsedAudio.map { $0 + analysisTimeOffset } ?? lastSegmentEnd, now)
-        lastSegmentEnd = now
-        onFinalSegment?(text, start)
+    private func submitSegment(_ text: String, audioRange: CMTimeRange?) {
+        let now = max(0, Date().timeIntervalSince(sessionStartDate))
+        let seconds = audioRange.map { CMTimeGetSeconds($0.start) }
+        let elapsed = seconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        let start = min(elapsed.map { $0 + analysisTimeOffset } ?? lastSegmentEnd, now)
+        let audioDuration = audioRange.map { CMTimeGetSeconds($0.duration) }
+        let duration = audioDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+        lastSegmentEnd = min(now, start + duration)
+        onFinalSegment?(text, start, duration)
     }
 }

@@ -164,9 +164,7 @@ extension LiveCaptionsView {
 
     private var stopButton: some View {
         Button {
-            // 系统共享面板唤起可能严重延迟，不能让它决定收尾时机：
-            // 先立即结束识别并保存，提示用户到控制中心结束屏幕共享
-            viewModel.endSystemAudioFromButton()
+            presentSystemBroadcastPanel(endingSharing: true)
         } label: {
             Image(systemName: "stop.fill")
                 .font(.system(size: 22, weight: .semibold))
@@ -180,9 +178,14 @@ extension LiveCaptionsView {
 
     /// 唤起系统共享面板：立即给出加载反馈，并在短时间内忽略重复点击，
     /// 避免系统面板响应慢时多次点击排队、之后一起弹出
-    private func presentSystemBroadcastPanel() {
-        guard !isSystemPanelRequesting else { return }
-        viewModel.prepareSystemAudioBroadcast()
+    private func presentSystemBroadcastPanel(endingSharing: Bool = false) {
+        if endingSharing {
+            // 先保存并停止识别；面板取消时也保持停止状态。
+            viewModel.endSystemAudioFromButton()
+        } else {
+            guard !isSystemPanelRequesting else { return }
+            viewModel.prepareSystemAudioBroadcast()
+        }
         isSystemPanelRequesting = true
         systemPanelRequestTask?.cancel()
         systemPanelRequestTask = Task { @MainActor in
@@ -190,7 +193,7 @@ extension LiveCaptionsView {
             guard !Task.isCancelled else { return }
             isSystemPanelRequesting = false
         }
-        BroadcastPickerTrigger.shared.trigger()
+        BroadcastPickerTrigger.shared.trigger(replacingPendingRequest: endingSharing)
     }
 
     /// 系统广播选择器的透明宿主，供自定义按钮程序化调起共享控件
