@@ -20,6 +20,7 @@ final class SystemAudioStreamServer {
     private var watchdogTask: Task<Void, Never>?
     private var listenerRetryTask: Task<Void, Never>?
     private var lastPacketAt: ContinuousClock.Instant?
+    private var connectedAt: ContinuousClock.Instant?
     private var receiveBuffer = Data()
     private var audioFormat: AVAudioFormat?
     /// 调用方是否希望持续监听；用于监听器进入 waiting/failed 后自动重建
@@ -87,6 +88,11 @@ final class SystemAudioStreamServer {
         return lastPacketAt.duration(to: ContinuousClock().now) < .seconds(AudioStreamProtocol.streamTimeout)
     }
 
+    var isAwaitingInitialPacket: Bool {
+        guard lastPacketAt == nil, let connectedAt else { return false }
+        return connectedAt.duration(to: ContinuousClock().now) < .seconds(AudioStreamProtocol.streamTimeout)
+    }
+
     /// 重建监听器：用于 App 从后台恢复。系统挂起后旧的 NWListener
     /// 可能仍显示 ready，但实际上已经不再接受连接，只能整体重建。
     func restartListener() {
@@ -114,6 +120,7 @@ final class SystemAudioStreamServer {
         oldConnection?.cancel()
         receiveBuffer.removeAll()
         lastPacketAt = nil
+        connectedAt = nil
         isReceivingAudio = false
     }
 
@@ -139,7 +146,7 @@ final class SystemAudioStreamServer {
         disconnectTask = nil
         clearConnection()
         self.connection = connection
-        lastPacketAt = ContinuousClock().now
+        connectedAt = ContinuousClock().now
         startWatchdog()
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             Task { @MainActor [weak self, weak connection] in
@@ -149,8 +156,6 @@ final class SystemAudioStreamServer {
                 case .ready:
                     self.disconnectTask?.cancel()
                     self.disconnectTask = nil
-                    // 就绪和心跳只能证明连接存在，收到有效 PCM 后才标记为有音频。
-                    self.lastPacketAt = ContinuousClock().now
                     // NWConnection 必须先进入 ready 才能接收数据；在 start 后立刻
                     // 调用 receive 可能返回错误，把刚建立的广播误判为断开。
                     self.receiveNext()
@@ -291,8 +296,8 @@ final class SystemAudioStreamServer {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard !Task.isCancelled, let self, self.connection != nil else { return }
-                guard let lastPacketAt = self.lastPacketAt else { continue }
-                if lastPacketAt.duration(to: ContinuousClock().now) >= .seconds(AudioStreamProtocol.streamTimeout) {
+                guard let latestSignal = self.lastPacketAt ?? self.connectedAt else { continue }
+                if latestSignal.duration(to: ContinuousClock().now) >= .seconds(AudioStreamProtocol.streamTimeout) {
                     if self.isAppActive {
                         // 前台仍收不到心跳：旧监听器可能已失效，整体重建
                         self.onStreamStalled?()

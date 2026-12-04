@@ -42,8 +42,8 @@ final class SpeechRecognizerService: SpeechRecognizing {
     private var externalAudioBacklog: [(buffer: AVAudioPCMBuffer, receivedAt: Date)] = []
     private var sessionStartDate = Date()
     private var analysisTimeOffset: TimeInterval = 0
-    private var latestPartialText = ""
-    private var latestPartialRange: CMTimeRange?
+    private var preview = SpeechPreviewBuffer()
+    private let boundaryFinalizer = SpeechBoundaryFinalizer()
     private var lastSegmentEnd: TimeInterval = 0
 
     // MARK: - 生命周期（麦克风）
@@ -120,11 +120,9 @@ final class SpeechRecognizerService: SpeechRecognizing {
     }
 
     func stop() {
-        // 提交尚未终态的最后一句话，避免停止后内容丢失
         if isRunning {
-            let trailing = latestPartialText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trailing.isEmpty {
-                submitSegment(trailing, audioRange: latestPartialRange)
+            for fragment in preview.fragments {
+                submitSegment(fragment.text, audioRange: fragment.range)
             }
         }
         resetEngine(deactivateAudioSession: true)
@@ -293,12 +291,8 @@ final class SpeechRecognizerService: SpeechRecognizing {
         resultsTask = Task.detached { [weak self] in
             do {
                 for try await result in transcriber.results {
-                    let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty, !Task.isCancelled else { continue }
-                    await self?.receiveResult(
-                        text, isFinal: result.isFinal, audioRange: result.range,
-                        generation: generation
-                    )
+                    guard !Task.isCancelled else { return }
+                    await self?.receiveResult(result, generation: generation)
                 }
             } catch {
                 await self?.handleResultsEnded(generation: generation, message: "识别中断：\(error.localizedDescription)")
@@ -308,27 +302,23 @@ final class SpeechRecognizerService: SpeechRecognizing {
         }
     }
 
-    private func receiveResult(_ text: String, isFinal: Bool, audioRange: CMTimeRange, generation: Int) {
+    private func receiveResult(_ result: SpeechTranscriber.Result, generation: Int) {
         guard isCurrent(generation), isRunning else { return }
-        handleResult(text: text, isFinal: isFinal, audioRange: audioRange)
+        let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard result.isFinal || text.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains) else { return }
+        preview.apply(result, text: text)
+        if result.isFinal, !text.isEmpty {
+            submitSegment(text, audioRange: result.range)
+        }
+        onPartialUpdate?(CaptionText.join(preview.fragments.map(\.text)))
+        if !result.isFinal, let analyzer {
+            boundaryFinalizer.requestIfNeeded(for: preview, analyzer: analyzer)
+        }
     }
 
     private func handleResultsEnded(generation: Int, message: String) {
         guard isCurrent(generation) else { return }
         finishAnalysisWithError(message)
-    }
-
-    /// 结果处理：volatile 用于实时预览，final 落库为一条字幕
-    private func handleResult(text: String, isFinal: Bool, audioRange: CMTimeRange) {
-        if isFinal {
-            latestPartialText = ""
-            latestPartialRange = nil
-            submitSegment(text, audioRange: audioRange)
-        } else {
-            latestPartialText = text
-            latestPartialRange = audioRange
-            onPartialUpdate?(text)
-        }
     }
 
     // MARK: - 收尾
@@ -349,8 +339,8 @@ final class SpeechRecognizerService: SpeechRecognizing {
         if !preserveBufferedAudio {
             externalAudioBacklog.removeAll()
         }
-        latestPartialText = ""
-        latestPartialRange = nil
+        preview = SpeechPreviewBuffer()
+        boundaryFinalizer.reset()
 
         inputContinuation?.finish()
         inputContinuation = nil

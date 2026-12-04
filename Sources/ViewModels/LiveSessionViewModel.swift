@@ -34,7 +34,7 @@ final class LiveSessionViewModel: ObservableObject {
 
     /// 实时气泡展示的完整文本：待整理片段 + 当前实时部分
     var liveDisplayText: String {
-        CaptionLength.previewTail(pendingText + livePartialText, limit: captionLengthLimit)
+        CaptionText.join([pendingText, livePartialText])
     }
     /// 实时气泡占位文案：区分暂停、等待共享音频与正常聆听，便于确认通道是否接上
     var livePlaceholderText: String {
@@ -226,6 +226,7 @@ final class LiveSessionViewModel: ObservableObject {
         }
         settings.audioSourceMode = mode
         settings.objectWillChange.send()
+        setIdleBroadcastMonitor(UIApplication.shared.applicationState == .active)
         if mode == .systemAudio {
             systemAudioServer.start()
         } else {

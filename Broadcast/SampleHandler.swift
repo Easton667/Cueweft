@@ -13,7 +13,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var isConnected = false
     private var isBroadcasting = false
     private var reconnectScheduled = false
-    private var heartbeatScheduled = false
+    private var presenceSessionID: UUID?
+    private var lastPresenceWrite: ContinuousClock.Instant?
     private var appAudioConverter = BroadcastAudioConverter()
     private var microphoneConverter = BroadcastAudioConverter()
     private let pendingAudio = DispatchSemaphore(value: 48)
@@ -36,6 +37,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
         queue.async { [weak self] in
             guard let self else { return }
             self.isBroadcasting = true
+            let sessionID = UUID()
+            self.presenceSessionID = sessionID
+            self.lastPresenceWrite = nil
+            self.publishPresenceIfNeeded(for: sessionID)
+            self.scheduleHeartbeatTick(for: sessionID)
             self.resetConverters()
             self.connect()
         }
@@ -58,7 +64,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
             guard let self else { return }
             self.isBroadcasting = false
             self.reconnectScheduled = false
-            self.heartbeatScheduled = false
+            if let sessionID = self.presenceSessionID {
+                BroadcastPresence.write(id: sessionID, isBroadcasting: false)
+                self.presenceSessionID = nil
+            }
             self.pendingPackets.removeAll()
             self.inFlightPackets = 0
             let oldConnection = self.connection
@@ -141,7 +150,6 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 self.isConnected = true
                 self.send(Self.heartbeatPacket, buffersAudio: false)
                 self.flushPendingPackets()
-                self.startHeartbeat()
             case .failed, .cancelled, .waiting:
                 self.disconnectAndRetry(connection)
             default:
@@ -166,22 +174,20 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     /// 没有音频播放时也要让主 App 知道广播仍在运行：
     /// 长度为 0 的包不会进入识别，只用于刷新主 App 的存活计时。
-    private func startHeartbeat() {
-        guard isBroadcasting, !heartbeatScheduled else { return }
-        heartbeatScheduled = true
-        scheduleHeartbeatTick()
+    private func scheduleHeartbeatTick(for sessionID: UUID) {
+        queue.asyncAfter(deadline: .now() + AudioStreamProtocol.heartbeatInterval) { [weak self] in
+            guard let self, self.isBroadcasting, self.presenceSessionID == sessionID else { return }
+            self.publishPresenceIfNeeded(for: sessionID)
+            self.send(Self.heartbeatPacket, buffersAudio: false)
+            self.scheduleHeartbeatTick(for: sessionID)
+        }
     }
 
-    private func scheduleHeartbeatTick() {
-        queue.asyncAfter(deadline: .now() + AudioStreamProtocol.heartbeatInterval) { [weak self] in
-            guard let self else { return }
-            guard self.isBroadcasting else {
-                self.heartbeatScheduled = false
-                return
-            }
-            self.send(Self.heartbeatPacket, buffersAudio: false)
-            self.scheduleHeartbeatTick()
-        }
+    private func publishPresenceIfNeeded(for sessionID: UUID) {
+        let now = ContinuousClock().now
+        if let lastPresenceWrite, lastPresenceWrite.duration(to: now) < .seconds(2) { return }
+        lastPresenceWrite = now
+        BroadcastPresence.write(id: sessionID, isBroadcasting: true)
     }
 
     private static let heartbeatPacket = Data([0, 0, 0, 0])

@@ -12,32 +12,30 @@ extension LiveCaptionsView {
     private static let transcriptBottom = "transcript-bottom"
 
 
-    /// 实时字幕与已确认的字幕共用卡片和说话人样式。
+    /// 一个预览段对应一个气泡；临时分段只改变展示，定稿前仍保留原文。
     private func liveBubble(
+        text: String?,
+        isLast: Bool,
         after previousSpeaker: CaptionSpeaker?,
         hasPrevious: Bool
     ) -> some View {
-        let hasCaption = !viewModel.liveDisplayText.isEmpty
-        let speaker = hasCaption && settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeaker : nil
+        let speaker = text != nil && settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeaker : nil
         let showsTranslation = settings.realtimeTranslationEnabled
         let lineColor = CaptionSpeakerStyle.lineColor(for: speaker)
         return VStack(alignment: .leading, spacing: 6) {
-            if hasCaption {
-                LiveCaptionText(text: viewModel.liveDisplayText, reveal: captionReveal)
+            if let text {
+                LivePreviewCaption(text: text)
                     .font(.body)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .captionAccentLine(lineColor, isVisible: !showsTranslation)
             } else {
                 Text(viewModel.livePlaceholderText)
                     .font(.body)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if hasCaption, showsTranslation,
-               !viewModel.isRecognitionPaused,
-               viewModel.state == .listening {
+            if text != nil, isLast, showsTranslation,
+               !viewModel.isRecognitionPaused, viewModel.state == .listening {
                 Text(viewModel.pendingText.isEmpty ? "断句后生成译文" : "AI 整理分段中…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -49,8 +47,7 @@ extension LiveCaptionsView {
         .padding(.vertical, 10)
         .captionBubbleStyle()
         .onLongPressGesture {
-            let text = viewModel.liveDisplayText
-            guard !text.isEmpty else { return }
+            guard let text else { return }
             liveTextSelection = TextSelectionRequest(title: "选择实时字幕", text: text)
         }
         .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: hasPrevious)
@@ -136,16 +133,34 @@ extension LiveCaptionsView {
 
             // 实时气泡和底部锚点保持在惰性列表外，换行时立即参与布局。
             if showsLiveBubble {
-                liveBubble(
-                    after: segments.last.flatMap { transcriptSpeaker(for: $0) },
-                    hasPrevious: !segments.isEmpty
-                )
+                livePreviewRows(after: segments.last.flatMap { transcriptSpeaker(for: $0) }, hasPrevious: !segments.isEmpty)
             }
 
             Color.clear.frame(height: segments.isEmpty && !showsLiveBubble ? 13 : 23)
                 .id(Self.transcriptBottom)
         }
         .padding(.top, 12)
+    }
+
+    private func livePreviewRows(after previousSpeaker: CaptionSpeaker?, hasPrevious: Bool) -> some View {
+        let parts = CaptionText.sentences(in: viewModel.liveDisplayText)
+        let liveSpeaker = settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeaker : nil
+        return VStack(spacing: 0) {
+            if parts.isEmpty {
+                liveBubble(text: nil, isLast: true, after: previousSpeaker, hasPrevious: hasPrevious)
+            } else {
+                ForEach(Array(parts.enumerated()), id: \.offset) { index, text in
+                    liveBubble(
+                        text: text,
+                        isLast: index == parts.count - 1,
+                        after: index == 0 ? previousSpeaker : liveSpeaker,
+                        hasPrevious: hasPrevious || index > 0
+                    )
+                    .transition(.opacity)
+                }
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: parts.count)
     }
 
     private func followLatestCaption(with proxy: ScrollViewProxy) {
@@ -202,5 +217,17 @@ extension LiveCaptionsView {
             guard let polished = await aiService.polish(segment: segment) else { return }
             viewModel.applyPolishedText(polished, to: segment.id, in: recordingID)
         }
+    }
+}
+
+private struct LivePreviewCaption: View {
+    let text: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var reveal = LiveCaptionReveal()
+
+    var body: some View {
+        LiveCaptionText(text: text, reveal: reveal)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .driveCaptionReveal($reveal, text: text, reduceMotion: reduceMotion)
     }
 }

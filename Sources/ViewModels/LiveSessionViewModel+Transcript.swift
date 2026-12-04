@@ -1,5 +1,4 @@
 import Foundation
-import NaturalLanguage
 import SwiftUI
 import Translation
 
@@ -71,11 +70,6 @@ extension LiveSessionViewModel {
         text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
     }
 
-    var captionLengthLimit: Int {
-        let language = sourceIdentifier.split(separator: "-").first
-        return language == "zh" || language == "ja" || language == "ko" ? 72 : 144
-    }
-
     func handleFinalSegment(_ text: String, startTime: TimeInterval, duration: TimeInterval) {
         // 系统识别定稿后，已完整的句子可直接翻译。
         resetPartialPreview()
@@ -85,16 +79,16 @@ extension LiveSessionViewModel {
         // 暂停时落下已识别的尾句，实时气泡继续保持暂停提示。
         let chunk = PendingSpeechChunk(text: trimmed, startTime: startTime, duration: duration)
         guard !isRecognitionPaused, aiService.isAvailable else {
-            commitSentences(Self.fallbackSegments(for: trimmed), from: [chunk])
+            commitSentences(CaptionText.sentences(in: trimmed), from: [chunk])
             return
         }
         if pendingChunks.isEmpty, Self.endsWithSentenceMark(trimmed) {
-            commitSentences(Self.fallbackSegments(for: trimmed), from: [chunk])
+            commitSentences(CaptionText.sentences(in: trimmed), from: [chunk])
             return
         }
 
         pendingChunks.append(chunk)
-        pendingText = pendingChunks.map(\.text).joined()
+        pendingText = CaptionText.join(pendingChunks.map(\.text))
         updateVisuals(original: trimmed, translated: nil)
         schedulePendingSegmentation()
     }
@@ -128,7 +122,7 @@ extension LiveSessionViewModel {
         }
 
         segmentationTask?.cancel()
-        let force = pendingText.count >= 120 || pendingChunks.count >= 4
+        let force = pendingChunks.count >= 4
         let shouldCoalesce = !force && !Self.endsWithSentenceMark(pendingText)
         segmentationTask = Task { [weak self] in
             if shouldCoalesce { try? await Task.sleep(for: .milliseconds(220)) }
@@ -140,7 +134,7 @@ extension LiveSessionViewModel {
     private func segmentAndCommitPending() async {
         isSegmentingPending = true
         let chunks = pendingChunks
-        let original = chunks.map(\.text).joined()
+        let original = CaptionText.join(chunks.map(\.text))
         let context = recentSegmentContext.isEmpty ? nil : recentSegmentContext.joined(separator: "\n")
         segmentationDeadlineTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(650))
@@ -161,8 +155,8 @@ extension LiveSessionViewModel {
         isSegmentingPending = false
 
         pendingChunks.removeFirst(chunks.count)
-        pendingText = pendingChunks.map(\.text).joined()
-        commitSentences(sentences ?? Self.fallbackSegments(for: original), from: chunks)
+        pendingText = CaptionText.join(pendingChunks.map(\.text))
+        commitSentences(sentences ?? CaptionText.sentences(in: original), from: chunks)
         schedulePendingSegmentation()
     }
 
@@ -170,7 +164,7 @@ extension LiveSessionViewModel {
     func flushPendingBuffer() {
         let chunks = takePendingChunks()
         guard !chunks.isEmpty else { return }
-        commitSentences(Self.fallbackSegments(for: chunks.map(\.text).joined()), from: chunks)
+        commitSentences(CaptionText.sentences(in: CaptionText.join(chunks.map(\.text))), from: chunks)
     }
 
     func resetPendingBuffer() {
@@ -191,9 +185,8 @@ extension LiveSessionViewModel {
     }
 
     private func commitSentences(_ sentences: [String], from chunks: [PendingSpeechChunk]) {
-        let pieces = sentences.flatMap { CaptionLength.split($0, limit: captionLengthLimit) }
-        for (piece, timing) in zip(pieces, sentenceTimings(for: pieces, chunks: chunks)) {
-            appendCommittedSegment(piece, startTime: timing.start, duration: timing.duration)
+        for (sentence, timing) in zip(sentences, sentenceTimings(for: sentences, chunks: chunks)) {
+            appendCommittedSegment(sentence, startTime: timing.start, duration: timing.duration)
         }
     }
 
@@ -201,19 +194,6 @@ extension LiveSessionViewModel {
         let closingMarks = CharacterSet(charactersIn: "\"'”’」』》）)]}")
         let sentence = text.trimmingCharacters(in: closingMarks)
         return sentence.last.map { ".。！？!?…।॥؟".contains($0) } ?? false
-    }
-
-    /// 使用本地句界切分，保留缩写、小数和正常标点。
-    private static func fallbackSegments(for text: String) -> [String] {
-        let tokenizer = NLTokenizer(unit: .sentence)
-        tokenizer.string = text
-        let sentences = tokenizer.tokens(for: text.startIndex..<text.endIndex)
-            .map { text[$0].trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let originalContent = text.filter { !$0.isWhitespace }
-        let segmentedContent = sentences.joined().filter { !$0.isWhitespace }
-        guard segmentedContent == originalContent else { return [text] }
-        return sentences.isEmpty ? [text] : sentences
     }
 
     /// 将分句位置映射到识别器提供的音频范围。单个识别片段内按字数估算。

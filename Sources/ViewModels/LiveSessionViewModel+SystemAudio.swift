@@ -4,6 +4,7 @@ import UIKit
 
 enum SystemAudioInputStage: Equatable {
     case waitingForBroadcast
+    case reconnecting
     case waitingForAudio
     case waitingForSound
     case startingRecognition
@@ -12,6 +13,7 @@ enum SystemAudioInputStage: Equatable {
     var placeholder: String {
         switch self {
         case .waitingForBroadcast: return "等待 Cueweft 广播…"
+        case .reconnecting: return "共享仍在运行，正在重连音频…"
         case .waitingForAudio: return "广播已连接，等待音频…"
         case .waitingForSound: return "已收到音频，等待有声内容…"
         case .startingRecognition: return "已收到声音，正在启动识别…"
@@ -23,6 +25,10 @@ enum SystemAudioInputStage: Equatable {
 struct SystemAudioState {
     var preparationDeadline: ContinuousClock.Instant?
     var monitorTask: Task<Void, Never>?
+    var idlePresenceTask: Task<Void, Never>?
+    var observedPresenceID: UUID?
+    var endedPresenceID: UUID?
+    var hasSharedBroadcastPresence = false
     var recognitionTask: Task<Void, Never>?
     var recognitionStartedAt: ContinuousClock.Instant?
     var recognitionHealthySince: ContinuousClock.Instant?
@@ -81,6 +87,7 @@ extension LiveSessionViewModel {
 
     func handleScenePhase(_ phase: ScenePhase) {
         systemAudioServer.setAppActive(phase == .active)
+        setIdleBroadcastMonitor(phase == .active)
         guard audioSourceMode == .systemAudio else { return }
         if phase == .active {
             handleScreenCaptureChange()
@@ -97,6 +104,7 @@ extension LiveSessionViewModel {
     func handleScreenCaptureChange() {
         guard audioSourceMode == .systemAudio else { return }
         systemAudioServer.start()
+        if reconcileBroadcastPresence() { return }
         guard !systemAudioServer.hasRecentActivity else { return }
         guard state == .listening || systemAudio.preparationDeadline != nil || activeScreen?.isCaptured == true else {
             systemAudio.dismissedByUser = false
@@ -131,7 +139,12 @@ extension LiveSessionViewModel {
         infoMessage = nil
     }
 
-    func handleBroadcastEnded() {
+    func handleBroadcastEnded(confirmed: Bool = true) {
+        if confirmed, let observedID = systemAudio.observedPresenceID {
+            systemAudio.endedPresenceID = observedID
+        }
+        systemAudio.observedPresenceID = nil
+        systemAudio.hasSharedBroadcastPresence = false
         systemAudio.dismissedByUser = false
         guard audioSourceMode == .systemAudio else { return }
         infoMessage = nil
@@ -145,10 +158,11 @@ extension LiveSessionViewModel {
     func handleBroadcastStalled() {
         guard audioSourceMode == .systemAudio, !systemAudio.dismissedByUser else { return }
         clearSystemAudioInput()
+        refreshSystemAudioInputStage()
     }
 
     func handleBroadcastReconnectTimeout() {
-        guard audioSourceMode == .systemAudio else { return }
+        guard audioSourceMode == .systemAudio, !reconcileBroadcastPresence() else { return }
         if activeScreen?.isCaptured == true {
             if state == .listening, !systemAudio.dismissedByUser {
                 restartSystemAudioListenerIfNeeded()
@@ -156,7 +170,7 @@ extension LiveSessionViewModel {
             return
         }
         if state == .listening || systemAudio.dismissedByUser {
-            handleBroadcastEnded()
+            handleBroadcastEnded(confirmed: false)
         }
     }
 
@@ -198,10 +212,10 @@ extension LiveSessionViewModel {
         updateSystemAudioInputStage(.waitingForBroadcast)
     }
 
-    private func refreshSystemAudioInputStage(now: ContinuousClock.Instant = ContinuousClock().now) {
+    func refreshSystemAudioInputStage(now: ContinuousClock.Instant = ContinuousClock().now) {
         switch (systemAudio.isBroadcastConnected, systemAudio.latestAudioPacket, systemAudio.latestSound) {
         case (false, _, _):
-            updateSystemAudioInputStage(.waitingForBroadcast)
+            updateSystemAudioInputStage(systemAudio.hasSharedBroadcastPresence ? .reconnecting : .waitingForBroadcast)
         case (_, let packet?, _) where packet.duration(to: now) >= .seconds(3):
             updateSystemAudioInputStage(.waitingForAudio)
         case (_, nil, _):
@@ -229,7 +243,7 @@ extension LiveSessionViewModel {
         return scene?.screen
     }
 
-    private func beginSystemAudioSession() {
+    func beginSystemAudioSession() {
         systemAudio.preparationDeadline = nil
         errorMessage = nil
         infoMessage = nil
@@ -288,8 +302,8 @@ extension LiveSessionViewModel {
         systemAudio.recognitionStartedAt = nil
     }
 
-    private func restartSystemAudioListenerIfNeeded(now: ContinuousClock.Instant = ContinuousClock().now) {
-        guard !systemAudioServer.hasRecentActivity else { return }
+    func restartSystemAudioListenerIfNeeded(now: ContinuousClock.Instant = ContinuousClock().now) {
+        guard !systemAudioServer.hasRecentActivity, !systemAudioServer.isAwaitingInitialPacket else { return }
         if let lastRestart = systemAudio.lastListenerRestart, lastRestart.duration(to: now) < .seconds(5) {
             return
         }
@@ -311,6 +325,7 @@ extension LiveSessionViewModel {
     }
 
     private func checkSystemAudio() {
+        reconcileBroadcastPresence()
         let now = ContinuousClock().now
         if let deadline = systemAudio.preparationDeadline {
             if now >= deadline {

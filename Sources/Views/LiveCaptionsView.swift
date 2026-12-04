@@ -15,7 +15,6 @@ struct LiveCaptionsView: View {
 
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
-    @State var captionReveal = LiveCaptionReveal()
     @State var followScrollTask: Task<Void, Never>?
     @State var scrollLock: CaptionScrollLock = .off
     @State var isTranscriptUserScrolling = false
@@ -40,7 +39,6 @@ struct LiveCaptionsView: View {
             transcriptColumn(isLandscape: isLandscape, windowControlsInset: windowControlsInset)
             .frame(maxWidth: isLandscape ? .infinity : 900, maxHeight: .infinity)
             .background(Color(.systemBackground).ignoresSafeArea())
-            .driveCaptionReveal($captionReveal, text: viewModel.liveDisplayText, reduceMotion: reduceMotion)
             .task(id: scenePhase) {
                 if scenePhase == .active { viewModel.preparePictureInPicture() }
             }
