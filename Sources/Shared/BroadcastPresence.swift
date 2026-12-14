@@ -17,6 +17,10 @@ struct BroadcastPresence: Codable {
         return age >= -1 && age < 7
     }
 
+    static func readForMonitor() async -> Self? {
+        await Task.detached(priority: .utility) { Self.read() }.value
+    }
+
     static func read() -> Self? {
         guard let url = fileURL, let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Self.self, from: data)

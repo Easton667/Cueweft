@@ -37,6 +37,7 @@ final class SpeakerDiarizationService: ObservableObject {
 
     private var engine: SpeakerDiarizationEngine?
     private var spans: [SpeakerSpan] = []
+    private var coverage: [String: [Range<TimeInterval>]] = [:]
     /// 按 FluidAudio 的 speakerId 累计说话人资料与性别
     private var profiles: [String: SpeakerProfile] = [:]
     private var nextSpeakerIndex = 1
@@ -128,6 +129,7 @@ final class SpeakerDiarizationService: ObservableObject {
 
     private func resetSessionMetrics() {
         spans = []
+        coverage = [:]
         profiles = [:]
         nextSpeakerIndex = 1
         speakerCount = 0
@@ -147,35 +149,53 @@ final class SpeakerDiarizationService: ObservableObject {
         }
 
         let end = start + duration
-        let candidates = Dictionary(grouping: spans.filter { $0.end > start && $0.start < end }, by: \.speakerID)
-        let scores = candidates.compactMap { speakerID, spans -> (speaker: CaptionSpeaker, seconds: TimeInterval)? in
-            guard let speaker = profiles[speakerID]?.captionSpeaker else { return nil }
-            let seconds = Self.coveredSeconds(in: spans, start: start, end: end)
-            return (speaker, seconds)
-        }.sorted {
-            $0.seconds == $1.seconds ? $0.speaker.number < $1.speaker.number : $0.seconds > $1.seconds
+        var best: CaptionSpeaker?
+        var bestSeconds = 0.0
+        var previous: CaptionSpeaker?
+        var previousSeconds = 0.0
+        for (speakerID, intervals) in coverage {
+            guard let speaker = profiles[speakerID]?.captionSpeaker else { continue }
+            let seconds = Self.coveredSeconds(in: intervals, start: start, end: end)
+            if speaker.number == previousAssignment?.number {
+                previous = speaker
+                previousSeconds = seconds
+            }
+            if seconds > bestSeconds || (seconds == bestSeconds && speaker.number < (best?.number ?? Int.max)) {
+                best = speaker
+                bestSeconds = seconds
+            }
         }
         let minimumCoverage = min(0.25, duration * 0.20)
-        guard let best = scores.first, best.seconds >= minimumCoverage else { return nil }
-
+        guard bestSeconds >= minimumCoverage else { return nil }
         let margin = min(0.20, duration * 0.10)
-        if let previousAssignment,
-           let previous = scores.first(where: { $0.speaker.number == previousAssignment.number }),
-           previous.seconds >= minimumCoverage, best.seconds - previous.seconds <= margin {
-            return previous.speaker
+        if let previous, previousSeconds >= minimumCoverage, bestSeconds - previousSeconds <= margin {
+            return previous
         }
-        return best.speaker
+        return best
     }
 
-    private static func coveredSeconds(in spans: [SpeakerSpan], start: TimeInterval, end: TimeInterval) -> TimeInterval {
+    /// 每批分离结果只做一次区间合并，同一时间片在多个分析窗口里只算一次。
+    private static func mergedIntervals(_ spans: [SpeakerSpan]) -> [Range<TimeInterval>] {
+        var result: [Range<TimeInterval>] = []
+        for span in spans.sorted(by: { $0.start < $1.start }) where span.end > span.start {
+            if let last = result.last, span.start <= last.upperBound {
+                result[result.count - 1] = last.lowerBound..<max(last.upperBound, span.end)
+            } else {
+                result.append(span.start..<span.end)
+            }
+        }
+        return result
+    }
+
+    private static func coveredSeconds(
+        in intervals: [Range<TimeInterval>], start: TimeInterval, end: TimeInterval
+    ) -> TimeInterval {
         var covered = 0.0
-        var coveredUntil = start
-        for span in spans.sorted(by: { $0.start < $1.start }) {
-            let upper = min(end, span.end)
-            let lower = max(coveredUntil, span.start)
-            guard upper > lower else { continue }
-            covered += upper - lower
-            coveredUntil = upper
+        // 实时字幕大多位于时间轴末端，从末段查找并在越过句首时结束。
+        for interval in intervals.reversed() {
+            if interval.upperBound <= start { break }
+            guard interval.lowerBound < end else { continue }
+            covered += min(end, interval.upperBound) - max(start, interval.lowerBound)
         }
         return covered
     }
@@ -229,9 +249,11 @@ final class SpeakerDiarizationService: ObservableObject {
         if spans.count > 400 {
             spans.removeFirst(spans.count - 400)
         }
-        speakerCount = profiles.count
+        coverage = Dictionary(grouping: spans, by: \.speakerID).mapValues(Self.mergedIntervals)
+        if speakerCount != profiles.count { speakerCount = profiles.count }
         lastChunkSeconds = update.processingSeconds
-        if let latestSpan = labeledSpans.max(by: { $0.end < $1.end }) {
+        if let latestSpan = labeledSpans.max(by: { $0.end < $1.end }),
+           latestSpan.speaker != currentSpeaker {
             currentSpeaker = latestSpan.speaker
         }
         onSpansUpdated?()

@@ -14,7 +14,7 @@ extension LiveSessionViewModel {
 
     /// AI 润色结果回填到对应字幕片段
     func applyPolishedText(_ text: String, to segmentID: UUID, in recordingID: UUID) {
-        if sessionID == recordingID, let index = segments.firstIndex(where: { $0.id == segmentID }) {
+        if sessionID == recordingID, let index = segments.lastIndex(where: { $0.id == segmentID }) {
             segments[index].polishedText = text
         }
         transcriptStore.updateSegment(segmentID, in: recordingID) { $0.polishedText = text }
@@ -26,9 +26,10 @@ extension LiveSessionViewModel {
     func keepTranslationSessionAlive(_ session: TranslationSession) async {
         let token = translationService.attach(session: session)
         defer { translationService.detach(token: token) }
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(1))
-        }
+        // 仅在 SwiftUI 取消任务时结束会话，空闲期间无需定时唤醒。
+        let lifetime = AsyncStream<Void>.makeStream()
+        defer { lifetime.continuation.finish() }
+        for await _ in lifetime.stream { }
     }
 
     /// 以约 12Hz 的频率发布部分识别结果，避免高频刷新造成文字抖动；尾部补发保证文本不丢失
@@ -37,30 +38,37 @@ extension LiveSessionViewModel {
             resetPartialPreview()
             return
         }
+        guard latestPartialText != text else { return }
         latestPartialText = text
-        let now = Date()
-        let elapsed = now.timeIntervalSince(lastPartialPublish)
-        if elapsed >= 0.08 {
-            lastPartialPublish = now
-            livePartialText = text
-            pushPartialUpdate(text)
+        guard partialThrottleTask == nil else { return }
+        let now = ContinuousClock().now
+        guard let lastPartialPublish, now < lastPartialPublish.advanced(by: .milliseconds(80)) else {
+            sendLatestPartial()
             return
         }
-        partialThrottleTask?.cancel()
-        let delay = UInt64((0.08 - elapsed) * 1_000_000_000)
+
+        // 一个时间窗只安排一次补发，后续识别结果直接替换待发文本。
+        let deadline = lastPartialPublish.advanced(by: .milliseconds(80))
         partialThrottleTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: delay)
-            guard !Task.isCancelled, let self, !self.latestPartialText.isEmpty else { return }
-            self.lastPartialPublish = Date()
-            self.livePartialText = self.latestPartialText
-            self.pushPartialUpdate(self.latestPartialText)
+            try? await ContinuousClock().sleep(until: deadline)
+            guard let self, !Task.isCancelled else { return }
+            self.partialThrottleTask = nil
+            self.sendLatestPartial()
         }
+    }
+
+    private func sendLatestPartial() {
+        guard !latestPartialText.isEmpty, livePartialText != latestPartialText else { return }
+        lastPartialPublish = ContinuousClock().now
+        livePartialText = latestPartialText
+        pushPartialUpdate(liveDisplayText)
     }
 
     /// 清空实时预览并取消未执行的节流补发
     func resetPartialPreview() {
         partialThrottleTask?.cancel()
         partialThrottleTask = nil
+        lastPartialPublish = nil
         latestPartialText = ""
         livePartialText = ""
     }
@@ -79,6 +87,8 @@ extension LiveSessionViewModel {
         // 暂停时落下已识别的尾句，实时气泡继续保持暂停提示。
         let chunk = PendingSpeechChunk(text: trimmed, startTime: startTime, duration: duration)
         guard !isRecognitionPaused, aiService.isAvailable else {
+            // 暂停或切换引擎时，先按原顺序取出仍在等待 AI 的前文。
+            if !pendingChunks.isEmpty { flushPendingBuffer() }
             commitSentences(CaptionText.sentences(in: trimmed), from: [chunk])
             return
         }
@@ -200,6 +210,9 @@ extension LiveSessionViewModel {
     private func sentenceTimings(
         for sentences: [String], chunks: [PendingSpeechChunk]
     ) -> [(start: TimeInterval, duration: TimeInterval)] {
+        if sentences.count == 1, chunks.count == 1, let only = chunks.first {
+            return [(only.startTime, only.duration)]
+        }
         // 断句可能调整空格，按可见文字在原识别文本中的顺序定位。
         let offsets = chunks.map(\.text).joined().enumerated().compactMap { offset, character in
             character.isWhitespace ? nil : offset
@@ -259,7 +272,7 @@ extension LiveSessionViewModel {
     }
 
     private func applyTranslation(_ text: String?, to segment: CaptionSegment, in recordingID: UUID) {
-        let index = sessionID == recordingID ? segments.firstIndex(where: { $0.id == segment.id }) : nil
+        let index = sessionID == recordingID ? segments.lastIndex(where: { $0.id == segment.id }) : nil
         guard let text, !text.isEmpty else {
             if index != nil { failedTranslationIDs.insert(segment.id) }
             return

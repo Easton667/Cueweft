@@ -237,7 +237,7 @@ private struct TranscriptDetailView: View {
                         .id("history-summary")
                         .transition(.blurReplace)
                     }
-                    ForEach(Array(snapshot.segments.enumerated()), id: \.element.id) { index, segment in
+                    ForEach(snapshot.segments.enumerated(), id: \.element.id) { index, segment in
                         let previousSpeaker = index > 0 ? snapshot.segments[index - 1].speaker : nil
                         historyCaptionRow(
                             segment,

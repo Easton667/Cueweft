@@ -27,3 +27,13 @@ enum CaptionText {
         return text
     }
 }
+
+struct CaptionPreview {
+    let text: String
+    let sentences: [String]
+
+    init(text: String = "") {
+        self.text = text
+        self.sentences = CaptionText.sentences(in: text)
+    }
+}

@@ -25,7 +25,8 @@ enum SystemAudioInputStage: Equatable {
 struct SystemAudioState {
     var preparationDeadline: ContinuousClock.Instant?
     var monitorTask: Task<Void, Never>?
-    var idlePresenceTask: Task<Void, Never>?
+    var isForeground = false
+    var presenceRevision = 0
     var observedPresenceID: UUID?
     var endedPresenceID: UUID?
     var hasSharedBroadcastPresence = false
@@ -74,6 +75,7 @@ extension LiveSessionViewModel {
 
     /// 启动广播选择器前先拉起静音保活，以便切到其他 App 后也能接收 PCM。
     func prepareSystemAudioBroadcast() {
+        systemAudio.presenceRevision &+= 1
         systemAudio.dismissedByUser = false
         infoMessage = nil
         systemAudioServer.start()
@@ -82,12 +84,13 @@ extension LiveSessionViewModel {
 
         restartSystemAudioListenerIfNeeded()
         systemAudio.preparationDeadline = ContinuousClock().now.advanced(by: .seconds(90))
-        startSystemAudioMonitor()
+        updateBroadcastMonitor()
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
         systemAudioServer.setAppActive(phase == .active)
-        setIdleBroadcastMonitor(phase == .active)
+        systemAudio.isForeground = phase == .active
+        updateBroadcastMonitor()
         guard audioSourceMode == .systemAudio else { return }
         if phase == .active {
             handleScreenCaptureChange()
@@ -104,12 +107,19 @@ extension LiveSessionViewModel {
     func handleScreenCaptureChange() {
         guard audioSourceMode == .systemAudio else { return }
         systemAudioServer.start()
-        if reconcileBroadcastPresence() { return }
+        systemAudio.presenceRevision &+= 1
+        if reconcileBroadcastPresence(BroadcastPresence.read()) { return }
         guard !systemAudioServer.hasRecentActivity else { return }
-        guard state == .listening || systemAudio.preparationDeadline != nil || activeScreen?.isCaptured == true else {
-            systemAudio.dismissedByUser = false
-            infoMessage = nil
-            return
+        if state != .listening, systemAudio.preparationDeadline == nil {
+            guard activeScreen?.isCaptured == true else {
+                systemAudio.dismissedByUser = false
+                infoMessage = nil
+                return
+            }
+            guard !systemAudio.dismissedByUser else { return }
+            // 从控制中心发起共享时允许扩展先建立连接，普通录屏不会无限期保活。
+            systemAudio.preparationDeadline = ContinuousClock().now.advanced(by: .seconds(12))
+            updateBroadcastMonitor()
         }
         guard !systemAudio.dismissedByUser else { return }
         keepAlive.start()
@@ -128,6 +138,7 @@ extension LiveSessionViewModel {
     }
 
     func endSystemAudioFromButton() {
+        systemAudio.presenceRevision &+= 1
         systemAudio.dismissedByUser = true
         if state == .listening {
             stop()
@@ -140,6 +151,7 @@ extension LiveSessionViewModel {
     }
 
     func handleBroadcastEnded(confirmed: Bool = true) {
+        systemAudio.presenceRevision &+= 1
         if confirmed, let observedID = systemAudio.observedPresenceID {
             systemAudio.endedPresenceID = observedID
         }
@@ -162,7 +174,7 @@ extension LiveSessionViewModel {
     }
 
     func handleBroadcastReconnectTimeout() {
-        guard audioSourceMode == .systemAudio, !reconcileBroadcastPresence() else { return }
+        guard audioSourceMode == .systemAudio, !reconcileBroadcastPresence(BroadcastPresence.read()) else { return }
         if activeScreen?.isCaptured == true {
             if state == .listening, !systemAudio.dismissedByUser {
                 restartSystemAudioListenerIfNeeded()
@@ -194,12 +206,10 @@ extension LiveSessionViewModel {
     }
 
     func stopSystemAudioRecovery() {
-        if systemAudio.preparationDeadline != nil {
-            keepAlive.stop()
-        }
+        if systemAudio.preparationDeadline != nil { keepAlive.stop() }
         systemAudio.preparationDeadline = nil
-        systemAudio.monitorTask?.cancel()
-        systemAudio.monitorTask = nil
+        systemAudio.lastListenerRestart = nil
+        updateBroadcastMonitor()
         cancelRecognitionStart()
         resetExternalRecognitionRetry()
         clearSystemAudioInput()
@@ -244,6 +254,7 @@ extension LiveSessionViewModel {
     }
 
     func beginSystemAudioSession() {
+        systemAudio.presenceRevision &+= 1
         systemAudio.preparationDeadline = nil
         errorMessage = nil
         infoMessage = nil
@@ -252,7 +263,7 @@ extension LiveSessionViewModel {
         keepAlive.start()
         autoStartVisualIfNeeded()
         startSpeakerDiarizationIfNeeded()
-        startSystemAudioMonitor()
+        updateBroadcastMonitor()
     }
 
     private func startExternalRecognitionIfNeeded() {
@@ -312,20 +323,11 @@ extension LiveSessionViewModel {
         clearSystemAudioInput()
     }
 
-    /// 广播准备和收听共用一条轮询，收到首个广播包时直接切换到收听阶段。
-    private func startSystemAudioMonitor() {
-        guard systemAudio.monitorTask == nil else { return }
-        systemAudio.monitorTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
-                guard let self, !Task.isCancelled else { return }
-                self.checkSystemAudio()
-            }
-        }
-    }
-
-    private func checkSystemAudio() {
-        reconcileBroadcastPresence()
+    func checkSystemAudio(presence: BroadcastPresence?) {
+        guard audioSourceMode == .systemAudio else { return }
+        systemAudioServer.start()
+        reconcileBroadcastPresence(presence)
+        guard state == .listening || systemAudio.preparationDeadline != nil else { return }
         let now = ContinuousClock().now
         if let deadline = systemAudio.preparationDeadline {
             if now >= deadline {
@@ -336,13 +338,8 @@ extension LiveSessionViewModel {
             }
             return
         }
-        guard state == .listening, audioSourceMode == .systemAudio else {
-            stopSystemAudioRecovery()
-            return
-        }
         keepAlive.ensureRunning()
         refreshSystemAudioInputStage(now: now)
-        systemAudioServer.start()
         if UIApplication.shared.applicationState == .background {
             restartSystemAudioListenerIfNeeded(now: now)
         }

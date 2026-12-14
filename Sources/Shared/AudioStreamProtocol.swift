@@ -18,3 +18,42 @@ enum AudioStreamProtocol {
     static let stopPayload = Data("STOP".utf8)
     static let stopPacket = Data([0, 0, 0, 4]) + stopPayload
 }
+
+/// 主 App 和广播扩展各自串行使用。容量耗尽时覆盖最旧的音频，出队后立即释放引用。
+struct AudioBacklog<Element> {
+    private var storage: [Element?]
+    private var head = 0
+    private var count = 0
+
+    init(capacity: Int) {
+        precondition(capacity > 0)
+        storage = Array(repeating: nil, count: capacity)
+    }
+
+    var first: Element? { count == 0 ? nil : storage[head] }
+    var isEmpty: Bool { count == 0 }
+
+    mutating func append(_ element: Element) {
+        let index = (head + count) % storage.count
+        storage[index] = element
+        if count == storage.count {
+            head = (head + 1) % storage.count
+        } else {
+            count += 1
+        }
+    }
+
+    mutating func popFirst() -> Element? {
+        guard count > 0 else { return nil }
+        let element = storage[head]
+        storage[head] = nil
+        head = (head + 1) % storage.count
+        count -= 1
+        return element
+    }
+
+    mutating func removeAll() {
+        guard count > 0 else { return }
+        self = Self(capacity: storage.count)
+    }
+}

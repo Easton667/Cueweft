@@ -24,9 +24,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
     /// 由网络队列读写，与转换器一起重置。
     private var hasLoggedConversionFailure = false
     /// 断线期间暂存的音频包：重连成功后立即补发，避免每次重连丢开头音频
-    private var pendingPackets: [Data] = []
-    /// 最多暂存的音频包数量（约 5 秒）
-    private static let maxPendingPackets = 250
+    private var pendingPackets = AudioBacklog<Data>(capacity: 250)
     private static let maxInFlightPackets = 32
     private var inFlightPackets = 0
 
@@ -205,12 +203,16 @@ final class SampleHandler: RPBroadcastSampleHandler {
     }
 
     private func send(_ packet: Data, buffersAudio: Bool = true) {
-        if buffersAudio {
-            enqueuePending(packet)
-            flushPendingPackets()
-        } else if let connection, isConnected, inFlightPackets < Self.maxInFlightPackets {
-            sendPacket(packet, through: connection)
+        guard let connection, isConnected, inFlightPackets < Self.maxInFlightPackets else {
+            if buffersAudio { pendingPackets.append(packet) }
+            return
         }
+        if buffersAudio, !pendingPackets.isEmpty {
+            pendingPackets.append(packet)
+            flushPendingPackets()
+            return
+        }
+        sendPacket(packet, through: connection)
     }
 
     private func sendPacket(_ packet: Data, through connection: NWConnection) {
@@ -229,19 +231,11 @@ final class SampleHandler: RPBroadcastSampleHandler {
         })
     }
 
-    /// 断线期间缓存音频包，数量超限时丢弃最旧的，避免扩展内存持续增长
-    private func enqueuePending(_ packet: Data) {
-        pendingPackets.append(packet)
-        if pendingPackets.count > Self.maxPendingPackets {
-            pendingPackets.removeFirst(pendingPackets.count - Self.maxPendingPackets)
-        }
-    }
-
     /// 等上一批交给网络层后再送新的音频，保持顺序并限制写入积压。
     private func flushPendingPackets() {
         guard let connection, isConnected else { return }
-        while !pendingPackets.isEmpty, inFlightPackets < Self.maxInFlightPackets {
-            sendPacket(pendingPackets.removeFirst(), through: connection)
+        while inFlightPackets < Self.maxInFlightPackets, let packet = pendingPackets.popFirst() {
+            sendPacket(packet, through: connection)
         }
     }
 

@@ -25,17 +25,26 @@ final class LiveSessionViewModel: ObservableObject {
     /// 译文生成失败的片段（用于显示提示与重试按钮）
     @Published var failedTranslationIDs: Set<UUID> = []
     @Published var translationIDsInFlight: Set<UUID> = []
-    @Published var livePartialText = ""
-    /// 等待 AI 整理分段的已识别文本（实时气泡会继续展示）
-    @Published var pendingText = ""
+    /// 预览只在文本变化时重新分句，滚动和译文回填复用现有排版数据。
+    @Published private(set) var previewText = CaptionPreview()
+    var livePartialText = "" {
+        didSet { if oldValue != livePartialText { refreshPreviewText() } }
+    }
+    var pendingText = "" {
+        didSet { if oldValue != pendingText { refreshPreviewText() } }
+    }
     @Published var errorMessage: String?
     /// 中性提示（例如已停止识别但系统共享仍在录制）
     @Published var infoMessage: String?
 
-    /// 实时气泡展示的完整文本：待整理片段 + 当前实时部分
-    var liveDisplayText: String {
-        CaptionText.join([pendingText, livePartialText])
+    var liveDisplayText: String { previewText.text }
+
+    private func refreshPreviewText() {
+        let text = CaptionText.join([pendingText, livePartialText])
+        guard text != previewText.text else { return }
+        previewText = CaptionPreview(text: text)
     }
+
     /// 实时气泡占位文案：区分暂停、等待共享音频与正常聆听，便于确认通道是否接上
     var livePlaceholderText: String {
         if isRecognitionPaused {
@@ -90,7 +99,7 @@ final class LiveSessionViewModel: ObservableObject {
     var lastVisualUpdate = Date.distantPast
     /// 实时预览节流：最近一次已发布的部分识别结果与发布时间
     var latestPartialText = ""
-    var lastPartialPublish = Date.distantPast
+    var lastPartialPublish: ContinuousClock.Instant?
     var partialThrottleTask: Task<Void, Never>?
 
     /// 广播开始时 App 在后台，画中画自动启动被推迟到回到前台
@@ -226,7 +235,8 @@ final class LiveSessionViewModel: ObservableObject {
         }
         settings.audioSourceMode = mode
         settings.objectWillChange.send()
-        setIdleBroadcastMonitor(UIApplication.shared.applicationState == .active)
+        systemAudio.isForeground = UIApplication.shared.applicationState == .active
+        updateBroadcastMonitor()
         if mode == .systemAudio {
             systemAudioServer.start()
         } else {
@@ -285,6 +295,7 @@ final class LiveSessionViewModel: ObservableObject {
         resetPartialPreview()
         teardownOutputs()
         state = .ended
+        updateBroadcastMonitor()
         archiveCurrentSession()
         finishSpeakerNameAnalysis()
     }

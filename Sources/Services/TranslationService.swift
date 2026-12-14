@@ -27,115 +27,127 @@ protocol TextTranslating: AnyObject {
 final class TranslationService: TextTranslating {
 
     private struct PendingItem {
-        let id: UUID
         let text: String
         let pair: TranslationLanguagePair
         let continuation: CheckedContinuation<String?, Never>
+        var enqueuedAt = ContinuousClock().now
     }
 
     private var session: TranslationSession?
     private var sessionToken = 0
     private var requestedPair: TranslationLanguagePair?
-    private var attachedPair: TranslationLanguagePair?
     private static let pendingLimit = 48
     private var pendingItems: [PendingItem] = []
-    private var waitTimeouts: [UUID: Task<Void, Never>] = [:]
-    private var isProcessing = false
+    private var activeItem: PendingItem?
+    private var worker: Task<Void, Never>?
+    private var expiryTask: Task<Void, Never>?
 
     func setLanguagePair(source: Locale.Language, target: Locale.Language) {
         let pair = TranslationLanguagePair(source: source, target: target)
         guard requestedPair != pair else { return }
         requestedPair = pair
-        // 相同语言对继续复用现有会话；只有真正切换语言时才等待新会话。
-        if let attachedPair, attachedPair != pair {
-            session?.cancel()
-            session = nil
-            self.attachedPair = nil
-            for item in pendingItems {
-                scheduleWaitTimeout(for: item.id)
-            }
-        }
+        if session != nil { releaseSession() }
+        discardUnmatchedItems(for: pair)
+        scheduleExpiryIfNeeded()
     }
 
     @discardableResult
     func attach(session: TranslationSession) -> Int {
-        sessionToken += 1
-        let token = sessionToken
         let pair = TranslationLanguagePair(
             source: session.sourceLanguage ?? requestedPair?.source ?? Locale.Language(identifier: "en"),
             target: session.targetLanguage ?? requestedPair?.target ?? Locale.Language(identifier: "en")
         )
-        if let attachedPair, attachedPair != pair {
-            self.session?.cancel()
-        }
+        if self.session != nil { releaseSession() }
+        expiryTask?.cancel()
+        expiryTask = nil
+        sessionToken += 1
         self.session = session
-        attachedPair = pair
         requestedPair = pair
+        discardUnmatchedItems(for: pair)
         processNextIfIdle()
-        return token
+        return sessionToken
     }
 
     func detach(token: Int) {
-        guard token == sessionToken else { return }
+        guard token == sessionToken, session != nil else { return }
+        releaseSession()
+        scheduleExpiryIfNeeded()
+    }
+
+    /// 旧任务可能延迟返回。先作废令牌，将尚未回填的请求交回队列。
+    private func releaseSession() {
+        sessionToken += 1
+        worker?.cancel()
+        worker = nil
+        session?.cancel()
         session = nil
-        attachedPair = nil
-        for item in pendingItems {
-            scheduleWaitTimeout(for: item.id)
+        if let activeItem {
+            pendingItems.insert(activeItem, at: 0)
+            self.activeItem = nil
+        }
+        if pendingItems.count > Self.pendingLimit {
+            pendingItems.removeFirst().continuation.resume(returning: nil)
+        }
+        let now = ContinuousClock().now
+        for index in pendingItems.indices { pendingItems[index].enqueuedAt = now }
+    }
+
+    private func discardUnmatchedItems(for pair: TranslationLanguagePair) {
+        pendingItems.removeAll { item in
+            guard item.pair != pair else { return false }
+            item.continuation.resume(returning: nil)
+            return true
         }
     }
 
     func translate(_ text: String, for pair: TranslationLanguagePair) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty, requestedPair == nil || requestedPair == pair else { return nil }
         return await withCheckedContinuation { continuation in
-            let id = UUID()
-            // 下载语言包或翻译变慢时，为最新字幕留出空间。被移除的译文可手动重试。
-            if pendingItems.count >= Self.pendingLimit, let oldest = pendingItems.first {
-                expireWaitingItem(oldest.id)
+            if pendingItems.count >= Self.pendingLimit {
+                pendingItems.removeFirst().continuation.resume(returning: nil)
             }
-            pendingItems.append(PendingItem(id: id, text: trimmed, pair: pair, continuation: continuation))
-            scheduleWaitTimeout(for: id)
+            pendingItems.append(PendingItem(text: trimmed, pair: pair, continuation: continuation))
+            scheduleExpiryIfNeeded()
             processNextIfIdle()
         }
     }
 
-    /// 翻译会话由 SwiftUI 在视图出现后异步注入；首次识别往往早于注入完成，
-    /// 因此先排队等待会话，而不是立即判定翻译失败。
-    private func scheduleWaitTimeout(for id: UUID) {
-        guard session == nil else { return }
-        waitTimeouts[id]?.cancel()
-        waitTimeouts[id] = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
-            guard !Task.isCancelled else { return }
-            self?.expireWaitingItem(id)
+    /// 等待 SwiftUI 注入会话期间，整条队列只保留一个计时任务。
+    private func scheduleExpiryIfNeeded() {
+        guard session == nil, expiryTask == nil, let first = pendingItems.first else { return }
+        let deadline = first.enqueuedAt.advanced(by: .seconds(20))
+        expiryTask = Task { [weak self] in
+            try? await ContinuousClock().sleep(until: deadline)
+            guard let self, !Task.isCancelled else { return }
+            self.expiryTask = nil
+            self.expireWaitingItems()
         }
     }
 
-    private func expireWaitingItem(_ id: UUID) {
-        waitTimeouts.removeValue(forKey: id)?.cancel()
-        guard let index = pendingItems.firstIndex(where: { $0.id == id }) else { return }
-        let item = pendingItems.remove(at: index)
-        item.continuation.resume(returning: nil)
+    private func expireWaitingItems() {
+        guard session == nil else { return }
+        let now = ContinuousClock().now
+        while let first = pendingItems.first, first.enqueuedAt.duration(to: now) >= .seconds(20) {
+            pendingItems.removeFirst().continuation.resume(returning: nil)
+        }
+        scheduleExpiryIfNeeded()
     }
 
-    /// 串行处理队列，保证译文回填顺序与原文顺序一致
     private func processNextIfIdle() {
-        guard !isProcessing, session != nil, !pendingItems.isEmpty else { return }
-        isProcessing = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.isProcessing = false }
-            while let session = self.session, !self.pendingItems.isEmpty {
+        guard worker == nil, let session, !pendingItems.isEmpty else { return }
+        let token = sessionToken
+        worker = Task { [weak self] in
+            guard let self, self.sessionToken == token else { return }
+            while !self.pendingItems.isEmpty {
                 let item = self.pendingItems.removeFirst()
-                self.waitTimeouts.removeValue(forKey: item.id)?.cancel()
-                guard self.attachedPair == item.pair else {
-                    item.continuation.resume(returning: nil)
-                    continue
-                }
-                let token = self.sessionToken
-                let translated = await self.performTranslation(item.text, using: session, token: token)
-                item.continuation.resume(returning: translated)
+                self.activeItem = item
+                let result = await self.performTranslation(item.text, using: session, token: token)
+                guard self.sessionToken == token else { return }
+                self.activeItem = nil
+                item.continuation.resume(returning: result)
             }
+            self.worker = nil
         }
     }
 
@@ -144,7 +156,7 @@ final class TranslationService: TextTranslating {
         do {
             return try await session.translate(text).targetText
         } catch {
-            guard isRetryable(error) else { return nil }
+            guard !Task.isCancelled, token == sessionToken, isRetryable(error) else { return nil }
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, token == sessionToken, self.session != nil else { return nil }
             return try? await session.translate(text).targetText

@@ -17,7 +17,7 @@ struct WordFlowText: View {
     var body: some View {
         let pieces = WordTokenizer.pieces(in: text)
         FlowLayout {
-            ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
+            ForEach(pieces.enumerated(), id: \.offset) { _, piece in
                 if let word = piece.word, let wordIndex = piece.wordIndex {
                     Text(piece.text)
                         .background(
@@ -251,12 +251,25 @@ private enum WordTokenizer {
 private struct FlowLayout: Layout {
     private let lineSpacing: CGFloat = 2
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        layout(subviews, width: proposal.width ?? .infinity)
+    struct Cache {
+        let sizes: [CGSize]
+        var frames: [CGRect] = []
+        var width: CGFloat?
+        var size = CGSize.zero
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        _ = layout(subviews, width: bounds.width) { subview, frame in
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(sizes: subviews.map { $0.sizeThatFits(.unspecified) })
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, cache: &cache)
+        return cache.size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        arrange(width: bounds.width, cache: &cache)
+        for (subview, frame) in zip(subviews, cache.frames) {
             subview.place(
                 at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                 proposal: ProposedViewSize(frame.size)
@@ -264,29 +277,26 @@ private struct FlowLayout: Layout {
         }
     }
 
-    /// 尺寸计算与落位共用换行规则。
-    private func layout(
-        _ subviews: Subviews,
-        width: CGFloat,
-        place: ((LayoutSubview, CGRect) -> Void)? = nil
-    ) -> CGSize {
+    /// 测量与落位共用一份布局。窗口宽度改变时重新换行，子视图改变时由 SwiftUI 重建缓存。
+    private func arrange(width: CGFloat, cache: inout Cache) {
+        guard cache.width != width else { return }
+        cache.width = width
+        cache.frames.removeAll(keepingCapacity: true)
         var x: CGFloat = 0
         var y: CGFloat = 0
         var lineHeight: CGFloat = 0
         var usedWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+        for size in cache.sizes {
             if x > 0, x + size.width > width {
                 x = 0
                 y += lineHeight + lineSpacing
                 lineHeight = 0
             }
-            place?(subview, CGRect(origin: CGPoint(x: x, y: y), size: size))
+            cache.frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
             x += size.width
             usedWidth = max(usedWidth, x)
             lineHeight = max(lineHeight, size.height)
         }
-        return CGSize(width: width.isFinite ? width : usedWidth, height: y + lineHeight)
+        cache.size = CGSize(width: width.isFinite ? width : usedWidth, height: y + lineHeight)
     }
 }

@@ -11,12 +11,16 @@ struct SpeechPreviewBuffer {
 
         func clipped(to range: CMTimeRange) -> Fragment? {
             let transcription = result.text
-            let runs = transcription.runs.filter {
-                guard let audioRange = $0[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] else { return false }
-                return audioRange.start < range.end && audioRange.end > range.start
+            var lower: AttributedString.Index?
+            var upper: AttributedString.Index?
+            for run in transcription.runs {
+                guard let audio = run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self],
+                      audio.start < range.end, audio.end > range.start else { continue }
+                if lower == nil { lower = run.range.lowerBound }
+                upper = run.range.upperBound
             }
-            guard let first = runs.first, let last = runs.last else { return nil }
-            let slice = first.range.lowerBound..<last.range.upperBound
+            guard let lower, let upper else { return nil }
+            let slice = lower..<upper
             let text = String(transcription[slice].characters).trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : Fragment(result: result, range: range, text: text)
         }
@@ -40,7 +44,7 @@ struct SpeechPreviewBuffer {
         let earliest = max(start + 4, target - 2)
         let latestAllowed = CMTime(seconds: target, preferredTimescale: 600)
         var wordEnd: CMTime?
-        for fragment in timed {
+        for fragment in timed where fragment.range.end.seconds >= earliest && fragment.range.start <= latestAllowed {
             for run in fragment.result.text.runs {
                 guard let range = run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self],
                       range.end.isNumeric, range.end >= fragment.range.start, range.end <= fragment.range.end,
@@ -60,21 +64,35 @@ struct SpeechPreviewBuffer {
             return
         }
         untimed = nil
-        timed = timed.flatMap { fragment -> [Fragment] in
-            let old = fragment.range
-            guard old.start < range.end, range.start < old.end else { return [fragment] }
-            var remaining: [Fragment] = []
-            if old.start < range.start,
-               let prefix = fragment.clipped(to: CMTimeRange(start: old.start, end: range.start)) {
-                remaining.append(prefix)
-            }
-            if range.end < old.end,
-               let suffix = fragment.clipped(to: CMTimeRange(start: range.end, end: old.end)) {
-                remaining.append(suffix)
-            }
-            return remaining
+        // timed 始终按时间有序且互不重叠。连续追加和修订末段均无需遍历前文。
+        guard let last = timed.last, last.range.end > range.start else {
+            if keepsPreview { timed.append(incoming) }
+            return
         }
-        if keepsPreview { timed.append(incoming) }
-        timed.sort { $0.range.start < $1.range.start }
+        if last.range.start == range.start, last.range.end <= range.end {
+            if keepsPreview {
+                timed[timed.count - 1] = incoming
+            } else {
+                timed.removeLast()
+            }
+            return
+        }
+
+        var lower = timed.count
+        while lower > 0, timed[lower - 1].range.end > range.start { lower -= 1 }
+        var upper = lower
+        while upper < timed.count, timed[upper].range.start < range.end { upper += 1 }
+
+        var replacement: [Fragment] = []
+        if lower < upper, timed[lower].range.start < range.start {
+            let prefix = CMTimeRange(start: timed[lower].range.start, end: range.start)
+            if let fragment = timed[lower].clipped(to: prefix) { replacement.append(fragment) }
+        }
+        if keepsPreview { replacement.append(incoming) }
+        if lower < upper, timed[upper - 1].range.end > range.end {
+            let suffix = CMTimeRange(start: range.end, end: timed[upper - 1].range.end)
+            if let fragment = timed[upper - 1].clipped(to: suffix) { replacement.append(fragment) }
+        }
+        timed.replaceSubrange(lower..<upper, with: replacement)
     }
 }

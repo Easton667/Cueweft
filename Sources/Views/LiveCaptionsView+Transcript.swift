@@ -124,7 +124,7 @@ extension LiveCaptionsView {
             || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast)
         return VStack(spacing: 0) {
             LazyVStack(spacing: 0) {
-                ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
+                ForEach(segments.enumerated(), id: \.element.id) { index, segment in
                     let previousSpeaker = index > 0 ? transcriptSpeaker(for: segments[index - 1]) : nil
                     committedCaptionRow(segment, after: previousSpeaker, hasPrevious: index > 0)
                 }
@@ -143,13 +143,13 @@ extension LiveCaptionsView {
     }
 
     private func livePreviewRows(after previousSpeaker: CaptionSpeaker?, hasPrevious: Bool) -> some View {
-        let parts = CaptionText.sentences(in: viewModel.liveDisplayText)
+        let parts = viewModel.previewText.sentences
         let liveSpeaker = settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeaker : nil
         return VStack(spacing: 0) {
             if parts.isEmpty {
                 liveBubble(text: nil, isLast: true, after: previousSpeaker, hasPrevious: hasPrevious)
             } else {
-                ForEach(Array(parts.enumerated()), id: \.offset) { index, text in
+                ForEach(parts.enumerated(), id: \.offset) { index, text in
                     liveBubble(
                         text: text,
                         isLast: index == parts.count - 1,

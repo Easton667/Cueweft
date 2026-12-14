@@ -39,7 +39,9 @@ final class SpeechRecognizerService: SpeechRecognizing {
     private var isRunning = false
     private var isExternalAudio = false
     /// 首帧音频可能早于识别会话就绪到达：先缓存，启动后立即补喂，避免开头整段丢失
-    private var externalAudioBacklog: [(buffer: AVAudioPCMBuffer, receivedAt: Date)] = []
+    private var externalAudioBacklog = AudioBacklog<(buffer: AVAudioPCMBuffer, receivedAt: Date)>(
+        capacity: SpeechRecognizerService.audioBufferLimit
+    )
     private var sessionStartDate = Date()
     private var analysisTimeOffset: TimeInterval = 0
     private var preview = SpeechPreviewBuffer()
@@ -120,12 +122,17 @@ final class SpeechRecognizerService: SpeechRecognizing {
     }
 
     func stop() {
-        if isRunning {
-            for fragment in preview.fragments {
-                submitSegment(fragment.text, audioRange: fragment.range)
-            }
-        }
+        commitRemainingPreview()
         resetEngine(deactivateAudioSession: true)
+    }
+
+    private func commitRemainingPreview() {
+        guard isRunning else { return }
+        let remaining = preview.fragments
+        preview = SpeechPreviewBuffer()
+        for fragment in remaining {
+            submitSegment(fragment.text, audioRange: fragment.range)
+        }
     }
 
     // MARK: - 系统共享音频
@@ -159,6 +166,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
     }
 
     private func finishAnalysisWithError(_ message: String) {
+        commitRemainingPreview()
         if isExternalAudio {
             stopExternalAudio(preserveBufferedAudio: true)
         } else {
@@ -181,10 +189,6 @@ final class SpeechRecognizerService: SpeechRecognizing {
     func appendExternalBuffer(_ buffer: AVAudioPCMBuffer) {
         guard isExternalAudioRunning, let continuation = inputContinuation, let targetFormat = analyzerFormat else {
             externalAudioBacklog.append((buffer, Date()))
-            // 最多缓存约 4.5 秒音频：识别模型准备期间不丢开头，也不会无限增长
-            if externalAudioBacklog.count > Self.audioBufferLimit {
-                externalAudioBacklog.removeFirst(externalAudioBacklog.count - Self.audioBufferLimit)
-            }
             return
         }
 
@@ -201,9 +205,8 @@ final class SpeechRecognizerService: SpeechRecognizing {
     }
 
     private func flushExternalAudioBacklog() {
-        let pending = externalAudioBacklog
-        externalAudioBacklog.removeAll()
-        for packet in pending {
+        guard isExternalAudioRunning, inputContinuation != nil, analyzerFormat != nil else { return }
+        while let packet = externalAudioBacklog.popFirst() {
             appendExternalBuffer(packet.buffer)
         }
     }
