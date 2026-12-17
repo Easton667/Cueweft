@@ -32,7 +32,7 @@ extension LiveSessionViewModel {
         for await _ in lifetime.stream { }
     }
 
-    /// 以约 12Hz 的频率发布部分识别结果，避免高频刷新造成文字抖动；尾部补发保证文本不丢失
+    /// 识别突发时合并同一时间窗内的更新，第一条和最后一条都能显示。
     func publishPartialText(_ text: String) {
         guard Self.containsSpeechContent(text) else {
             resetPartialPreview()
@@ -42,13 +42,13 @@ extension LiveSessionViewModel {
         latestPartialText = text
         guard partialThrottleTask == nil else { return }
         let now = ContinuousClock().now
-        guard let lastPartialPublish, now < lastPartialPublish.advanced(by: .milliseconds(80)) else {
+        let deadline = lastPartialPublish?.advanced(by: .milliseconds(60)) ?? now
+        guard now < deadline else {
             sendLatestPartial()
             return
         }
 
         // 一个时间窗只安排一次补发，后续识别结果直接替换待发文本。
-        let deadline = lastPartialPublish.advanced(by: .milliseconds(80))
         partialThrottleTask = Task { @MainActor [weak self] in
             try? await ContinuousClock().sleep(until: deadline)
             guard let self, !Task.isCancelled else { return }
@@ -103,39 +103,25 @@ extension LiveSessionViewModel {
         schedulePendingSegmentation()
     }
 
-    /// 把最终确定的句子落库，并异步回填译文
-    private func appendCommittedSegment(_ text: String, startTime: TimeInterval, duration: TimeInterval) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.containsSpeechContent(trimmed) else { return }
-        let speaker = settings.speakerDiarizationExperiment
-            ? speakerDiarization.speaker(for: startTime, duration: duration)
-            : nil
-        let segment = CaptionSegment(originalText: trimmed, startTime: startTime, duration: duration, speaker: speaker)
-        segments.append(segment)
-        recentSegmentContext.append(trimmed)
-        if recentSegmentContext.count > 3 {
-            recentSegmentContext.removeFirst(recentSegmentContext.count - 3)
-        }
-        updateVisuals(original: trimmed, translated: nil)
-        requestTranslation(for: segment)
-        scheduleSpeakerNameAnalysis()
-    }
-
     // MARK: - AI 分段
 
     /// 还在等断句时合并新文本，送出请求后只在取消或收尾时作废。
     private func schedulePendingSegmentation() {
-        guard !pendingChunks.isEmpty, !isSegmentingPending else { return }
+        guard let first = pendingChunks.first, !isSegmentingPending else { return }
         guard aiService.isAvailable else {
             flushPendingBuffer()
             return
         }
 
+        // 从最早一条开始计时。连续到达的新片段和上一批 AI 耗时都计入等待窗口。
+        let deadline = first.receivedAt.advanced(by: .milliseconds(120))
+        let sendNow = pendingChunks.count >= 4 || Self.endsWithSentenceMark(pendingText)
+        if !sendNow, segmentationTask != nil { return }
         segmentationTask?.cancel()
-        let force = pendingChunks.count >= 4
-        let shouldCoalesce = !force && !Self.endsWithSentenceMark(pendingText)
         segmentationTask = Task { [weak self] in
-            if shouldCoalesce { try? await Task.sleep(for: .milliseconds(220)) }
+            if !sendNow, ContinuousClock().now < deadline {
+                try? await ContinuousClock().sleep(until: deadline)
+            }
             guard let self, !Task.isCancelled else { return }
             await self.segmentAndCommitPending()
         }
@@ -144,7 +130,7 @@ extension LiveSessionViewModel {
     private func segmentAndCommitPending() async {
         isSegmentingPending = true
         let chunks = pendingChunks
-        let original = CaptionText.join(chunks.map(\.text))
+        let original = pendingText
         let context = recentSegmentContext.isEmpty ? nil : recentSegmentContext.joined(separator: "\n")
         segmentationDeadlineTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(650))
@@ -194,10 +180,29 @@ extension LiveSessionViewModel {
         return chunks
     }
 
+    /// 一次断句只发布一次列表变化，浮窗直接显示最新内容。
     private func commitSentences(_ sentences: [String], from chunks: [PendingSpeechChunk]) {
-        for (sentence, timing) in zip(sentences, sentenceTimings(for: sentences, chunks: chunks)) {
-            appendCommittedSegment(sentence, startTime: timing.start, duration: timing.duration)
+        let timings = sentenceTimings(for: sentences, chunks: chunks)
+        var batch: [CaptionSegment] = []
+        for (sentence, timing) in zip(sentences, timings) {
+            let text = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard Self.containsSpeechContent(text) else { continue }
+            let speaker = settings.speakerDiarizationExperiment
+                ? speakerDiarization.speaker(for: timing.start, duration: timing.duration)
+                : nil
+            batch.append(CaptionSegment(
+                originalText: text, startTime: timing.start, duration: timing.duration, speaker: speaker
+            ))
         }
+        guard let latest = batch.last else { return }
+        segments.append(contentsOf: batch)
+        recentSegmentContext.append(contentsOf: batch.suffix(3).map(\.originalText))
+        if recentSegmentContext.count > 3 {
+            recentSegmentContext.removeFirst(recentSegmentContext.count - 3)
+        }
+        updateVisuals(original: liveDisplayText.isEmpty ? latest.originalText : liveDisplayText, translated: nil)
+        for segment in batch { requestTranslation(for: segment) }
+        scheduleSpeakerNameAnalysis()
     }
 
     private static func endsWithSentenceMark(_ text: String) -> Bool {

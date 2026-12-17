@@ -38,7 +38,9 @@ final class TranslationService: TextTranslating {
     private var requestedPair: TranslationLanguagePair?
     private static let pendingLimit = 48
     private var pendingItems: [PendingItem] = []
-    private var activeItem: PendingItem?
+    /// 只合并已经排队的字幕，不额外等待凑批。空位表示本批已回填。
+    private static let batchLimit = 6
+    private var activeItems: [PendingItem?] = []
     private var worker: Task<Void, Never>?
     private var expiryTask: Task<Void, Never>?
 
@@ -81,11 +83,9 @@ final class TranslationService: TextTranslating {
         worker = nil
         session?.cancel()
         session = nil
-        if let activeItem {
-            pendingItems.insert(activeItem, at: 0)
-            self.activeItem = nil
-        }
-        if pendingItems.count > Self.pendingLimit {
+        pendingItems.insert(contentsOf: activeItems.compactMap { $0 }, at: 0)
+        activeItems.removeAll(keepingCapacity: true)
+        while pendingItems.count > Self.pendingLimit {
             pendingItems.removeFirst().continuation.resume(returning: nil)
         }
         let now = ContinuousClock().now
@@ -140,15 +140,59 @@ final class TranslationService: TextTranslating {
         worker = Task { [weak self] in
             guard let self, self.sessionToken == token else { return }
             while !self.pendingItems.isEmpty {
-                let item = self.pendingItems.removeFirst()
-                self.activeItem = item
-                let result = await self.performTranslation(item.text, using: session, token: token)
+                let count = min(Self.batchLimit, self.pendingItems.count)
+                for item in self.pendingItems.prefix(count) { self.activeItems.append(item) }
+                self.pendingItems.removeFirst(count)
+                if count == 1 {
+                    await self.translateRemaining(using: session, token: token)
+                } else {
+                    await self.translateBatch(using: session, token: token)
+                }
                 guard self.sessionToken == token else { return }
-                self.activeItem = nil
-                item.continuation.resume(returning: result)
+                self.activeItems.removeAll(keepingCapacity: true)
             }
             self.worker = nil
         }
+    }
+
+    private func translateBatch(using session: TranslationSession, token: Int) async {
+        guard token == sessionToken else { return }
+        let requests = activeItems.enumerated().compactMap { index, item -> TranslationSession.Request? in
+            guard let item else { return nil }
+            return TranslationSession.Request(sourceText: item.text, clientIdentifier: String(index))
+        }
+        do {
+            for try await response in session.translate(batch: requests) {
+                guard token == sessionToken else { return }
+                guard let id = response.clientIdentifier, let index = Int(id),
+                      activeItems.indices.contains(index) else { continue }
+                completeItem(at: index, with: response.targetText)
+            }
+        } catch {
+            guard token == sessionToken else { return }
+            if !isRetryable(error) {
+                for index in activeItems.indices { completeItem(at: index, with: nil) }
+                return
+            }
+        }
+        await translateRemaining(using: session, token: token)
+    }
+
+    /// 单句直接翻译。批量返回不完整或临时失败时，只补发尚未完成的句子。
+    private func translateRemaining(using session: TranslationSession, token: Int) async {
+        guard token == sessionToken else { return }
+        for index in activeItems.indices {
+            guard let item = activeItems[index] else { continue }
+            let result = await performTranslation(item.text, using: session, token: token)
+            guard token == sessionToken else { return }
+            completeItem(at: index, with: result)
+        }
+    }
+
+    private func completeItem(at index: Int, with result: String?) {
+        guard let item = activeItems[index] else { return }
+        activeItems[index] = nil
+        item.continuation.resume(returning: result)
     }
 
     /// 只有旧会话仍有效时，才重试系统翻译的临时错误。

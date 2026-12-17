@@ -96,7 +96,9 @@ final class LiveSessionViewModel: ObservableObject {
     var sessionStart = Date()
     var sourceIdentifier = ""
     var targetIdentifier = ""
-    var lastVisualUpdate = Date.distantPast
+    var lastActivityPreview: ContinuousClock.Instant?
+    var lastPiPPreview: ContinuousClock.Instant?
+    var pipPreviewTask: Task<Void, Never>?
     /// 实时预览节流：最近一次已发布的部分识别结果与发布时间
     var latestPartialText = ""
     var lastPartialPublish: ContinuousClock.Instant?
@@ -116,6 +118,7 @@ final class LiveSessionViewModel: ObservableObject {
     // MARK: - AI 分段缓冲
 
     struct PendingSpeechChunk {
+        let receivedAt = ContinuousClock().now
         let text: String
         let startTime: TimeInterval
         let duration: TimeInterval

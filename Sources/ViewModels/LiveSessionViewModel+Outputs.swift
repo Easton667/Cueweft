@@ -23,6 +23,7 @@ extension LiveSessionViewModel {
             return
         }
         if pipController.isRequested {
+            resetPiPPreview()
             pipController.stop()
             return
         }
@@ -34,6 +35,7 @@ extension LiveSessionViewModel {
     }
 
     private func startLiveActivity() {
+        lastActivityPreview = nil
         isLiveActivityActive = liveActivity.start(languagePair: "\(sourceIdentifier) → \(targetIdentifier)")
         if isLiveActivityActive {
             liveActivity.update(originalText: initialCaptionText, translatedText: nil)
@@ -46,6 +48,7 @@ extension LiveSessionViewModel {
     }
 
     private func startPictureInPicture() {
+        resetPiPPreview()
         pipController.shape = settings.pipShape
         if !isRecognitionPaused, liveDisplayText.isEmpty, let caption = segments.last {
             let translation = settings.realtimeTranslationEnabled ? caption.displayTranslatedText : nil
@@ -62,6 +65,8 @@ extension LiveSessionViewModel {
     }
 
     func resetAutomaticVisuals() {
+        resetPiPPreview()
+        lastActivityPreview = nil
         didAttemptAutoStartVisual = false
         pendingAutoPiPStart = false
         pendingAutoPiPTask?.cancel()
@@ -142,13 +147,36 @@ extension LiveSessionViewModel {
         }
     }
 
-    /// 部分识别结果节流同步到灵动岛 / 画中画（约 1 秒一次）
+    /// 灵动岛保留系统更新预算，画中画独立合并预览，定稿和译文即时刷新。
     func pushPartialUpdate(_ text: String) {
-        guard !text.isEmpty else { return }
-        let now = Date()
-        guard now.timeIntervalSince(lastVisualUpdate) > 1.0 else { return }
-        lastVisualUpdate = now
-        updateVisuals(original: text, translated: nil)
+        guard !text.isEmpty, isLiveActivityActive || pipController.isRequested else { return }
+        let now = ContinuousClock().now
+        if isLiveActivityActive, lastActivityPreview.map({ $0.duration(to: now) >= .seconds(1) }) ?? true {
+            lastActivityPreview = now
+            liveActivity.update(originalText: text, translatedText: nil)
+        }
+        guard pipController.isRequested, pipPreviewTask == nil else { return }
+        let deadline = lastPiPPreview?.advanced(by: .milliseconds(250)) ?? now
+        if deadline <= now {
+            lastPiPPreview = now
+            pipController.update(original: text, translated: nil)
+            return
+        }
+        pipPreviewTask = Task { [weak self] in
+            try? await ContinuousClock().sleep(until: deadline)
+            guard let self, !Task.isCancelled else { return }
+            self.pipPreviewTask = nil
+            guard self.pipController.isRequested, !self.isRecognitionPaused,
+                  !self.liveDisplayText.isEmpty else { return }
+            self.lastPiPPreview = ContinuousClock().now
+            self.pipController.update(original: self.liveDisplayText, translated: nil)
+        }
+    }
+
+    private func resetPiPPreview() {
+        pipPreviewTask?.cancel()
+        pipPreviewTask = nil
+        lastPiPPreview = nil
     }
 
     func setRealtimeTranslationEnabled(_ enabled: Bool) {
@@ -166,6 +194,7 @@ extension LiveSessionViewModel {
     }
 
     func updateVisuals(original: String, translated: String?) {
+        resetPiPPreview()
         let visibleTranslation = settings.realtimeTranslationEnabled ? translated : nil
         if isLiveActivityActive {
             liveActivity.update(originalText: original, translatedText: visibleTranslation)
