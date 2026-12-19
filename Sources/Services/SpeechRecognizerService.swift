@@ -4,8 +4,7 @@ import Foundation
 import Speech
 
 /// 基于 iOS 26 SpeechAnalyzer + SpeechTranscriber 的实时语音识别实现。
-/// 新版模型自带断句、标点与上下文纠错，段落由系统按语义切分，
-/// 不再依赖能量阈值或“静音多少秒”之类的启发式规则。
+/// 由系统返回最终文本，连续讲话时按词的时间戳请求提前定稿。
 @MainActor
 final class SpeechRecognizerService: SpeechRecognizing {
 
@@ -104,7 +103,9 @@ final class SpeechRecognizerService: SpeechRecognizing {
             isTapInstalled = false
         }
         let micHandler = onMicrophoneBuffer
-        inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+        // 按输入采样率请求约 40 ms 的音频块，系统可按硬件调整实际回调大小。
+        let tapFrames = AVAudioFrameCount(min(4096, max(512, format.sampleRate * 0.04)))
+        inputNode.installTap(onBus: 0, bufferSize: tapFrames, format: format) { buffer, _ in
             guard let converted = convertSpeechPCM(buffer, using: converter, to: targetFormat) else { return }
             continuation?.yield(AnalyzerInput(buffer: converted))
             micHandler?(converted)
@@ -235,6 +236,9 @@ final class SpeechRecognizerService: SpeechRecognizing {
 
     /// 准备期间只使用局部变量。取消或超时的启动不能覆盖新会话的格式或输入流。
     private func startAnalysis(generation: Int) async throws {
+        #if CUEWEFT_DIAGNOSTICS
+        CaptionTimings.beginAnalysis()
+        #endif
         guard SpeechTranscriber.isAvailable else { throw StartupError.unsupportedDevice }
         let requestedLocale = locale
         let supportedLocale = await SpeechTranscriber.supportedLocale(equivalentTo: requestedLocale)
@@ -272,6 +276,9 @@ final class SpeechRecognizerService: SpeechRecognizing {
         try await analyzer.start(inputSequence: stream)
         guard isCurrent(generation) else { return }
         isRunning = true
+        #if CUEWEFT_DIAGNOSTICS
+        CaptionTimings.analyzerReady()
+        #endif
     }
 
     private func installModelIfNeeded(for locale: Locale, transcriber: SpeechTranscriber) async throws {
@@ -308,7 +315,11 @@ final class SpeechRecognizerService: SpeechRecognizing {
     private func receiveResult(_ result: SpeechTranscriber.Result, generation: Int) {
         guard isCurrent(generation), isRunning else { return }
         let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard result.isFinal || text.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains) else { return }
+        let hasText = text.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains)
+        guard result.isFinal || hasText else { return }
+        #if CUEWEFT_DIAGNOSTICS
+        if hasText { CaptionTimings.receivedText() }
+        #endif
         preview.apply(result, text: text)
         if result.isFinal, !text.isEmpty {
             submitSegment(text, audioRange: result.range)

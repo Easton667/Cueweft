@@ -68,4 +68,39 @@ struct DiagnosticsSampler {
         return Int64(exactly: info.phys_footprint)
     }
 }
+
+/// 只在诊断构建记时，不持有音频、识别内容或译文。
+@MainActor
+enum CaptionTimings {
+    private static var started: ContinuousClock.Instant?
+    private(set) static var preparation: Int?
+    private(set) static var firstText: Int?
+    private(set) static var translations: [Int] = []
+
+    static func beginAnalysis() {
+        started = ContinuousClock().now
+        preparation = nil
+        firstText = nil
+    }
+
+    static func analyzerReady() {
+        if let started { preparation = elapsed(since: started) }
+    }
+
+    static func receivedText() {
+        guard let started else { return }
+        firstText = elapsed(since: started)
+        self.started = nil
+    }
+
+    static func translated(since start: ContinuousClock.Instant) {
+        if translations.count == 30 { translations.removeFirst() }
+        translations.append(elapsed(since: start))
+    }
+
+    private static func elapsed(since start: ContinuousClock.Instant) -> Int {
+        let duration = start.duration(to: ContinuousClock().now).components
+        return Int(duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000)
+    }
+}
 #endif

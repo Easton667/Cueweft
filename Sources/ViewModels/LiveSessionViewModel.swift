@@ -25,8 +25,9 @@ final class LiveSessionViewModel: ObservableObject {
     /// 译文生成失败的片段（用于显示提示与重试按钮）
     @Published var failedTranslationIDs: Set<UUID> = []
     @Published var translationIDsInFlight: Set<UUID> = []
-    /// 预览只在文本变化时重新分句，滚动和译文回填复用现有排版数据。
-    @Published private(set) var previewText = CaptionPreview()
+    /// 高频出字只通知实时气泡。页面仅需知道预览何时出现或清空。
+    let preview = LivePreviewState()
+    @Published private(set) var hasLivePreview = false
     var livePartialText = "" {
         didSet { if oldValue != livePartialText { refreshPreviewText() } }
     }
@@ -37,12 +38,13 @@ final class LiveSessionViewModel: ObservableObject {
     /// 中性提示（例如已停止识别但系统共享仍在录制）
     @Published var infoMessage: String?
 
-    var liveDisplayText: String { previewText.text }
+    var liveDisplayText: String { preview.content.text }
 
     private func refreshPreviewText() {
         let text = CaptionText.join([pendingText, livePartialText])
-        guard text != previewText.text else { return }
-        previewText = CaptionPreview(text: text)
+        preview.update(text, awaitingSegmentation: !pendingText.isEmpty)
+        let hasText = !text.isEmpty
+        if hasLivePreview != hasText { hasLivePreview = hasText }
     }
 
     /// 实时气泡占位文案：区分暂停、等待共享音频与正常聆听，便于确认通道是否接上

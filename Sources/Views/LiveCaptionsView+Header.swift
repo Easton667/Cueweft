@@ -48,7 +48,7 @@ extension LiveCaptionsView {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Circle())
-        .disabled(viewModel.segments.isEmpty && viewModel.liveDisplayText.isEmpty)
+        .disabled(viewModel.segments.isEmpty && !viewModel.hasLivePreview)
         .accessibilityLabel("清空字幕")
     }
 

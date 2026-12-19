@@ -12,6 +12,7 @@ struct DiagnosticsView: View {
     var body: some View {
         Form {
             performanceSection
+            timingSection
             sessionSection
             if viewModel.settings.speakerDiarizationExperiment {
                 speakerSection
@@ -30,6 +31,25 @@ struct DiagnosticsView: View {
         .onDisappear {
             restoreBatteryMonitoring()
         }
+    }
+
+    private var timingSection: some View {
+        let recent = CaptionTimings.translations
+        let mean: Int? = recent.isEmpty ? nil : recent.reduce(0, +) / recent.count
+        return Section {
+            LabeledContent("识别器准备", value: milliseconds(CaptionTimings.preparation))
+            LabeledContent("首条有效文字", value: milliseconds(CaptionTimings.firstText))
+            LabeledContent("最近一次翻译", value: milliseconds(recent.last))
+            LabeledContent("翻译平均耗时（\(recent.count) 次）", value: milliseconds(mean))
+        } header: {
+            Text("字幕速度")
+        } footer: {
+            Text("从启动识别器开始计时，首条文字包含准备和等待说话的时间。翻译统计最近 30 次成功请求，含排队，不含缓存命中。")
+        }
+    }
+
+    private func milliseconds(_ value: Int?) -> String {
+        value.map { "\($0) ms" } ?? "—"
     }
 
     private var performanceSection: some View {

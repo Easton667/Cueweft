@@ -4,6 +4,22 @@ import UIKit
 
 /// 把句子拆成可点击单词的文本视图：单击查词，横向滑动可选中一组单词并翻译
 struct WordFlowText: View {
+    // 缓存当前气泡的原文分词，点按、划词和译文返回时复用。
+    @State private var tokens = TokenCache()
+
+    private final class TokenCache {
+        private var source: String?
+        private var cachedPieces: [WordPiece] = []
+
+        func pieces(in text: String) -> [WordPiece] {
+            if source != text {
+                cachedPieces = WordTokenizer.pieces(in: text)
+                source = text
+            }
+            return cachedPieces
+        }
+    }
+
     let text: String
     var font: Font = .body
     var onWordTap: (String) -> Void
@@ -15,7 +31,7 @@ struct WordFlowText: View {
     private let coordinateSpace = "wordFlow"
 
     var body: some View {
-        let pieces = WordTokenizer.pieces(in: text)
+        let pieces = tokens.pieces(in: text)
         FlowLayout {
             ForEach(pieces.enumerated(), id: \.offset) { _, piece in
                 if let word = piece.word, let wordIndex = piece.wordIndex {
@@ -67,7 +83,8 @@ struct WordFlowText: View {
             selectionAnchor = wordFrames.first { $0.value.contains(start) }?.key
         }
         guard let anchor = selectionAnchor, let current = wordIndex(at: location) else { return }
-        selection = min(anchor, current)...max(anchor, current)
+        let range = min(anchor, current)...max(anchor, current)
+        if selection != range { selection = range }
     }
 
     private func finishSelection(pieces: [WordPiece]) {
@@ -88,21 +105,26 @@ struct WordFlowText: View {
 
     /// 找到坐标所在的单词；落在词间空隙或跨行时取最近的一个
     private func wordIndex(at point: CGPoint) -> Int? {
-        if let hit = wordFrames.first(where: { $0.value.contains(point) })?.key {
-            return hit
+        var sameLine: Int?
+        var closest: Int?
+        var minX = CGFloat.infinity
+        var minDistance = CGFloat.infinity
+        for (index, frame) in wordFrames {
+            if frame.contains(point) { return index }
+            let dx = abs(frame.midX - point.x)
+            if point.y >= frame.minY, point.y <= frame.maxY, dx < minX {
+                minX = dx
+                sameLine = index
+            }
+            guard sameLine == nil else { continue }
+            let dy = frame.midY - point.y
+            let distance = dx * dx + dy * dy
+            if distance < minDistance {
+                closest = index
+                minDistance = distance
+            }
         }
-        let sameLine = wordFrames.filter {
-            point.y >= $0.value.minY && point.y <= $0.value.maxY
-        }
-        if let nearest = sameLine.min(by: {
-            abs($0.value.midX - point.x) < abs($1.value.midX - point.x)
-        }) {
-            return nearest.key
-        }
-        return wordFrames.min(by: {
-            hypot($0.value.midX - point.x, $0.value.midY - point.y)
-                < hypot($1.value.midX - point.x, $1.value.midY - point.y)
-        })?.key
+        return sameLine ?? closest
     }
 }
 

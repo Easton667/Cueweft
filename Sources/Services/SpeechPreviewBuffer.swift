@@ -33,26 +33,26 @@ struct SpeechPreviewBuffer {
         untimed.map { timed + [$0] } ?? timed
     }
 
-    /// 连续语音约 8 秒后，优先在已识别词的末尾请求定稿，为最新音频留出上下文。
-    func finalizationWindow(after lastBoundary: TimeInterval) -> (through: CMTime, observedEnd: TimeInterval)? {
-        guard let first = timed.first, let last = timed.last else { return nil }
-        let start = max(first.range.start.seconds, lastBoundary)
-        let end = last.range.end.seconds
-        guard end - start >= 8 else { return nil }
+    var observedEnd: TimeInterval? { timed.last?.range.end.seconds }
 
-        let target = end - 1.2
-        let earliest = max(start + 4, target - 2)
-        let latestAllowed = CMTime(seconds: target, preferredTimescale: 600)
-        var wordEnd: CMTime?
-        for fragment in timed where fragment.range.end.seconds >= earliest && fragment.range.start <= latestAllowed {
-            for run in fragment.result.text.runs {
-                guard let range = run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self],
-                      range.end.isNumeric, range.end >= fragment.range.start, range.end <= fragment.range.end,
-                      range.end.seconds >= earliest, range.end <= latestAllowed else { continue }
-                if wordEnd.map({ range.end > $0 }) ?? true { wordEnd = range.end }
+    /// 仅向系统请求定稿，原文仍由系统回传的最终结果决定。
+    func finalizationBoundary(after lastBoundary: TimeInterval) -> CMTime? {
+        guard let first = timed.first, let end = observedEnd else { return nil }
+        let start = max(first.range.start.seconds, lastBoundary)
+        guard end - start >= 2.4 else { return nil }
+
+        var scan = SpeechBoundaryScan(start: start, end: end)
+        for fragment in timed where fragment.range.end.seconds > start {
+            let text = fragment.result.text
+            for run in text.runs {
+                let time = run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self]
+                scan.observe(
+                    time, in: fragment.range,
+                    lastCharacter: text[run.range].characters.last(where: { !$0.isWhitespace })
+                )
             }
         }
-        return (wordEnd ?? latestAllowed, end)
+        return scan.boundary
     }
 
     mutating func apply(_ result: SpeechTranscriber.Result, text: String) {
@@ -94,5 +94,55 @@ struct SpeechPreviewBuffer {
             if let fragment = timed[upper - 1].clipped(to: suffix) { replacement.append(fragment) }
         }
         timed.replaceSubrange(lower..<upper, with: replacement)
+    }
+}
+
+/// 优先在停顿或句末定稿。没有可用词尾时沿用 8 秒兜底。
+private struct SpeechBoundaryScan {
+    let start: TimeInterval
+    let end: TimeInterval
+    private var previousEnd: CMTime?
+    private var naturalEnd: CMTime?
+    private var wordEnd: CMTime?
+
+    init(start: TimeInterval, end: TimeInterval) {
+        self.start = start
+        self.end = end
+    }
+
+    mutating func observe(
+        _ time: CMTimeRange?,
+        in fragment: CMTimeRange,
+        lastCharacter: @autoclosure () -> Character?
+    ) {
+        if let time {
+            guard time.start.isNumeric, time.end.isNumeric, time.start >= fragment.start,
+                  time.end <= fragment.end, time.end > time.start, time.end.seconds > start else { return }
+            if let previousEnd, time.start.seconds - previousEnd.seconds >= 0.4 {
+                considerPause(at: previousEnd)
+            }
+            previousEnd = time.end
+            if time.end.seconds >= max(start + 3.5, end - 3), time.end.seconds <= end - 1.1 {
+                wordEnd = time.end
+            }
+        }
+        // 英文句点也可能来自小数或缩写，这时仅依据实际停顿。
+        guard let previousEnd, previousEnd > fragment.start, previousEnd.seconds >= start + 1.7,
+              previousEnd.seconds <= end - 0.7, let mark = lastCharacter(),
+              "。！？!?".contains(mark) else { return }
+        considerPause(at: previousEnd)
+    }
+
+    private mutating func considerPause(at point: CMTime) {
+        if point.seconds >= start + 1.7, point.seconds <= end - 0.7 {
+            naturalEnd = point
+        }
+    }
+
+    var boundary: CMTime? {
+        if let naturalEnd { return naturalEnd }
+        if end - start >= 5.5, let wordEnd { return wordEnd }
+        guard end - start >= 8 else { return nil }
+        return CMTime(seconds: end - 1.2, preferredTimescale: 600)
     }
 }

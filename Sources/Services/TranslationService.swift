@@ -21,7 +21,7 @@ protocol TextTranslating: AnyObject {
 }
 
 /// 基于系统 Translation 框架的实现。
-/// 会话由视图层 .translationTask(source:target:) 注入，
+/// 会话由视图层 .translationTask(_:_:) 注入，
 /// 由 SwiftUI 自动等待语言包就绪，无需手动处理下载。
 @MainActor
 final class TranslationService: TextTranslating {
@@ -29,10 +29,20 @@ final class TranslationService: TextTranslating {
     private struct PendingItem {
         let text: String
         let pair: TranslationLanguagePair
-        let continuation: CheckedContinuation<String?, Never>
+        var waiters: [CheckedContinuation<String?, Never>]
         var enqueuedAt = ContinuousClock().now
+
+        func finish(_ value: String?) {
+            for waiter in waiters { waiter.resume(returning: value) }
+        }
     }
 
+    // 只复用同一系统会话的短句。语言或模型切换时一并清空，不写入磁盘。
+    private let recentTranslations: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 64
+        return cache
+    }()
     private var session: TranslationSession?
     private var sessionToken = 0
     private var requestedPair: TranslationLanguagePair?
@@ -83,10 +93,11 @@ final class TranslationService: TextTranslating {
         worker = nil
         session?.cancel()
         session = nil
+        recentTranslations.removeAllObjects()
         pendingItems.insert(contentsOf: activeItems.compactMap { $0 }, at: 0)
         activeItems.removeAll(keepingCapacity: true)
         while pendingItems.count > Self.pendingLimit {
-            pendingItems.removeFirst().continuation.resume(returning: nil)
+            pendingItems.removeFirst().finish(nil)
         }
         let now = ContinuousClock().now
         for index in pendingItems.indices { pendingItems[index].enqueuedAt = now }
@@ -95,7 +106,7 @@ final class TranslationService: TextTranslating {
     private func discardUnmatchedItems(for pair: TranslationLanguagePair) {
         pendingItems.removeAll { item in
             guard item.pair != pair else { return false }
-            item.continuation.resume(returning: nil)
+            item.finish(nil)
             return true
         }
     }
@@ -103,14 +114,33 @@ final class TranslationService: TextTranslating {
     func translate(_ text: String, for pair: TranslationLanguagePair) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, requestedPair == nil || requestedPair == pair else { return nil }
-        return await withCheckedContinuation { continuation in
-            if pendingItems.count >= Self.pendingLimit {
-                pendingItems.removeFirst().continuation.resume(returning: nil)
+        if let hit = recentTranslations.object(forKey: trimmed as NSString) { return hit as String }
+        #if CUEWEFT_DIAGNOSTICS
+        let started = ContinuousClock().now
+        #endif
+        let result: String? = await withCheckedContinuation { continuation in
+            // 同批或上一批仍在翻译相同原文时，共用一次请求，保留每个气泡各自的回填。
+            if let index = activeItems.firstIndex(where: { $0?.text == trimmed && $0?.pair == pair }),
+               let item = activeItems[index], item.waiters.count < 8 {
+                activeItems[index]?.waiters.append(continuation)
+                return
             }
-            pendingItems.append(PendingItem(text: trimmed, pair: pair, continuation: continuation))
+            if let index = pendingItems.firstIndex(where: { $0.text == trimmed && $0.pair == pair }),
+               pendingItems[index].waiters.count < 8 {
+                pendingItems[index].waiters.append(continuation)
+                return
+            }
+            if pendingItems.count >= Self.pendingLimit {
+                pendingItems.removeFirst().finish(nil)
+            }
+            pendingItems.append(PendingItem(text: trimmed, pair: pair, waiters: [continuation]))
             scheduleExpiryIfNeeded()
             processNextIfIdle()
         }
+        #if CUEWEFT_DIAGNOSTICS
+        if let result, !result.isEmpty { CaptionTimings.translated(since: started) }
+        #endif
+        return result
     }
 
     /// 等待 SwiftUI 注入会话期间，整条队列只保留一个计时任务。
@@ -129,7 +159,7 @@ final class TranslationService: TextTranslating {
         guard session == nil else { return }
         let now = ContinuousClock().now
         while let first = pendingItems.first, first.enqueuedAt.duration(to: now) >= .seconds(20) {
-            pendingItems.removeFirst().continuation.resume(returning: nil)
+            pendingItems.removeFirst().finish(nil)
         }
         scheduleExpiryIfNeeded()
     }
@@ -192,7 +222,10 @@ final class TranslationService: TextTranslating {
     private func completeItem(at index: Int, with result: String?) {
         guard let item = activeItems[index] else { return }
         activeItems[index] = nil
-        item.continuation.resume(returning: result)
+        if let result, !result.isEmpty, item.text.utf8.count <= 512, result.utf8.count <= 1024 {
+            recentTranslations.setObject(result as NSString, forKey: item.text as NSString)
+        }
+        item.finish(result)
     }
 
     /// 只有旧会话仍有效时，才重试系统翻译的临时错误。
