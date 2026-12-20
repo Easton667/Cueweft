@@ -13,6 +13,7 @@ extension LiveSessionViewModel {
             for task in translationTasks.values { task.cancel() }
         }
         translationTasks.removeAll()
+        translationStarts = CaptionTranslationStarts()
         translationIDsInFlight.removeAll()
         resetPartialPreview()
         // 识别器和说话人时间轴仍以本次录制开始为零点。
@@ -22,6 +23,9 @@ extension LiveSessionViewModel {
     /// AI 润色结果回填到对应字幕片段
     func applyPolishedText(_ text: String, to segmentID: UUID, in recordingID: UUID) {
         if sessionID == recordingID, let index = segments.lastIndex(where: { $0.id == segmentID }) {
+            if segments[index].displayTranslatedText != text {
+                translationStarts.record(segmentID)
+            }
             segments[index].polishedText = text
         }
         transcriptStore.updateSegment(segmentID, in: recordingID) { $0.polishedText = text }
@@ -301,6 +305,9 @@ extension LiveSessionViewModel {
             return
         }
         if let index {
+            if segments[index].polishedText == nil, segments[index].translatedText != text {
+                translationStarts.record(segment.id)
+            }
             segments[index].translatedText = text
             failedTranslationIDs.remove(segment.id)
             if index == segments.count - 1, liveDisplayText.isEmpty, !isRecognitionPaused {

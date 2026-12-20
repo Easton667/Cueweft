@@ -27,6 +27,8 @@ final class LiveSessionViewModel: ObservableObject {
     @Published var translationIDsInFlight: Set<UUID> = []
     @Published private(set) var translationRevision = 0
     var translationTasks: [UUID: Task<Void, Never>] = [:]
+    // 缓存命中时译文可能早于气泡首帧返回。时间仅用于实时显示，不写入历史。
+    var translationStarts = CaptionTranslationStarts()
     /// 高频出字只通知实时气泡。页面仅需知道预览何时出现或清空。
     let preview = LivePreviewState()
     @Published private(set) var hasLivePreview = false
@@ -345,6 +347,7 @@ final class LiveSessionViewModel: ObservableObject {
         failedTranslationIDs.removeAll()
         // 已归档的尾句仍可异步回填。这里只解除对上一场任务的跟踪。
         translationTasks.removeAll()
+        translationStarts = CaptionTranslationStarts()
         translationIDsInFlight.removeAll()
         resetPartialPreview()
         resetPendingBuffer()

@@ -91,7 +91,6 @@ extension LiveCaptionsView {
                     committedCaptionRow(segment, after: previousSpeaker, hasPrevious: index > 0)
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.30), value: segments.last?.id)
 
             // 实时气泡和底部锚点保持在惰性列表外，换行时立即参与布局。
             if showsLiveBubble {
@@ -150,6 +149,7 @@ extension LiveCaptionsView {
         let speaker = transcriptSpeaker(for: segment)
         return CaptionSegmentRow(
             segment: segment,
+            translationStart: viewModel.translationStarts[segment.id],
             showsTranslation: settings.realtimeTranslationEnabled,
             isTranslationPending: viewModel.translationIDsInFlight.contains(segment.id),
             showTranslationFailure: viewModel.failedTranslationIDs.contains(segment.id),
@@ -161,8 +161,8 @@ extension LiveCaptionsView {
             speaker: speaker
         )
         .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: hasPrevious)
-        .id(segment.id)
-        .transition(.asymmetric(insertion: .opacity, removal: .identity))
+        // 原文已在实时气泡中显示，定稿交接时保持不透明。ForEach 以字幕 ID 保持行身份。
+        .transition(.identity)
     }
 
     private func polish(_ segment: CaptionSegment) {
@@ -249,7 +249,13 @@ private struct LivePreviewRows: View {
 private struct LivePreviewCaption: View {
     let text: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var reveal = LiveCaptionReveal()
+    @State private var reveal: LiveCaptionReveal
+
+    init(text: String) {
+        self.text = text
+        // 前一句定稿后，后续已显示的预览保持清晰，新增部分才渐显。
+        _reveal = State(initialValue: LiveCaptionReveal(visibleText: text))
+    }
 
     var body: some View {
         LiveCaptionText(text: text, reveal: reveal)

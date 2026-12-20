@@ -38,7 +38,7 @@ jobs:
           "$RUNNER_TEMP/cueweft-history"
           xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos26.0" \
             Sources/Models/CaptionText.swift Sources/Services/SpeechPreviewBuffer.swift \
-            Tests/SpeechPreviewRegression.swift -o "$RUNNER_TEMP/cueweft-preview"
+            Sources/Views/LiveCaptionReveal.swift Tests/SpeechPreviewRegression.swift -o "$RUNNER_TEMP/cueweft-preview"
           "$RUNNER_TEMP/cueweft-preview"
 
       - name: Generate Xcode project

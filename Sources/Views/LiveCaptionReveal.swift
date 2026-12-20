@@ -1,5 +1,17 @@
 import SwiftUI
 
+/// 只保留仍在渐显的到达时刻。滚回旧行时不重新播放。
+struct CaptionTranslationStarts {
+    private var times: [UUID: ContinuousClock.Instant] = [:]
+
+    subscript(_ id: UUID) -> ContinuousClock.Instant? { times[id] }
+
+    mutating func record(_ id: UUID, at now: ContinuousClock.Instant = ContinuousClock().now) {
+        times = times.filter { $0.value.duration(to: now) < LiveCaptionReveal.maximumDuration }
+        times[id] = now
+    }
+}
+
 /// 每批新文字有独立的出现时间，已经显示的前缀保持清晰。
 struct LiveCaptionReveal {
     struct Batch {
@@ -8,11 +20,22 @@ struct LiveCaptionReveal {
     }
 
     static let fadeDuration = Duration.milliseconds(240)
+    private static let staggerDuration = Duration.milliseconds(130)
+    static let maximumDuration = fadeDuration + staggerDuration
     private(set) var text = ""
     private(set) var batches: [Batch] = []
 
-    init(visibleText: String = "") {
-        text = visibleText
+    init(
+        visibleText: String = "",
+        startedAt: ContinuousClock.Instant? = nil,
+        now: ContinuousClock.Instant = ContinuousClock().now
+    ) {
+        guard let startedAt, startedAt.duration(to: now) < Self.maximumDuration else {
+            text = visibleText
+            return
+        }
+        update(visibleText, at: startedAt)
+        if let deadline, deadline <= now { finish() }
     }
 
     var deadline: ContinuousClock.Instant? {
@@ -49,7 +72,7 @@ struct LiveCaptionReveal {
         let batchSize = max(1, (appended + 5) / 6)
         let batchCount = (appended + batchSize - 1) / batchSize
         let start = max(now, batches.last?.start ?? now)
-        let budget = max(.zero, start.duration(to: now.advanced(by: .milliseconds(130))))
+        let budget = max(.zero, start.duration(to: now.advanced(by: Self.staggerDuration)))
         let spacing = min(.milliseconds(26), budget / max(1, batchCount - 1))
         for (index, lower) in stride(from: common, to: end, by: batchSize).enumerated() {
             batches.append(Batch(
@@ -62,14 +85,25 @@ struct LiveCaptionReveal {
 
 extension View {
     /// 由稳定的行或页面驱动，滚回已有字幕时直接显示完整内容。
-    func driveCaptionReveal(_ reveal: Binding<LiveCaptionReveal>, text: String, reduceMotion: Bool) -> some View {
+    func driveCaptionReveal(
+        _ reveal: Binding<LiveCaptionReveal>, text: String, reduceMotion: Bool,
+        startedAt: ContinuousClock.Instant? = nil
+    ) -> some View {
         let deadline = reveal.wrappedValue.deadline
-        return onAppear { reveal.wrappedValue.showImmediately(text) }
+        return self
+            .onAppear {
+                // 首帧已有译文时沿用回填进度，避免先显示完整译文再开始渐显。
+                if reduceMotion {
+                    reveal.wrappedValue.showImmediately(text)
+                } else if reveal.wrappedValue.text != text {
+                    reveal.wrappedValue = LiveCaptionReveal(visibleText: text, startedAt: startedAt)
+                }
+            }
             .onChange(of: text) { _, value in
                 if reduceMotion {
                     reveal.wrappedValue.showImmediately(value)
                 } else {
-                    reveal.wrappedValue.update(value, at: ContinuousClock().now)
+                    reveal.wrappedValue.update(value, at: startedAt ?? ContinuousClock().now)
                 }
             }
             .onChange(of: reduceMotion) { _, enabled in
@@ -89,25 +123,26 @@ extension View {
 struct LiveCaptionText: View {
     let text: String
     let reveal: LiveCaptionReveal
+    var startedAt: ContinuousClock.Instant? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let frame = currentFrame
-        if frame.batches.isEmpty {
-            Text(verbatim: frame.text)
-        } else {
-            let styled = styledText(for: frame)
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { _ in
-                styled.textRenderer(CaptionTailRenderer(now: ContinuousClock().now))
-            }
+        // 同一棵视图完成占位、渐显和静态显示，不在动画结束时替换整段 Text。
+        let paused = frame.batches.isEmpty
+        let styled = paused ? Text(verbatim: frame.text.isEmpty ? " " : frame.text) : styledText(for: frame)
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: paused)) { _ in
+            styled.textRenderer(CaptionTailRenderer(now: ContinuousClock().now))
         }
+        .contentTransition(.identity)
+        .transition(.identity)
     }
 
     /// 数据到达的同一帧就按新文本排版，避免先画旧预览，再被 onChange 纠正高度。
     private var currentFrame: LiveCaptionReveal {
         if reduceMotion { return LiveCaptionReveal(visibleText: text) }
         var frame = reveal
-        frame.update(text, at: ContinuousClock().now)
+        frame.update(text, at: startedAt ?? ContinuousClock().now)
         return frame
     }
 

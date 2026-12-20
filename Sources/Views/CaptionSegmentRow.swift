@@ -3,6 +3,7 @@ import SwiftUI
 /// 单条字幕行：原文 + 译文（长按可拷贝 / AI 润色）
 struct CaptionSegmentRow: View {
     let segment: CaptionSegment
+    let translationStart: ContinuousClock.Instant?
     let showsTranslation: Bool
     let isTranslationPending: Bool
     /// 译文生成失败时展示提示与重试按钮
@@ -16,11 +17,10 @@ struct CaptionSegmentRow: View {
     let speaker: CaptionSpeaker?
 
     @State private var textSelectionRequest: TextSelectionRequest?
-    @State private var translationReveal: LiveCaptionReveal
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         segment: CaptionSegment,
+        translationStart: ContinuousClock.Instant? = nil,
         showsTranslation: Bool = true,
         isTranslationPending: Bool = false,
         showTranslationFailure: Bool = false,
@@ -30,7 +30,7 @@ struct CaptionSegmentRow: View {
         speaker: CaptionSpeaker? = nil
     ) {
         self.segment = segment
-        _translationReveal = State(initialValue: LiveCaptionReveal(visibleText: segment.displayTranslatedText ?? ""))
+        self.translationStart = translationStart
         self.showsTranslation = showsTranslation
         self.isTranslationPending = isTranslationPending
         self.showTranslationFailure = showTranslationFailure
@@ -64,7 +64,7 @@ struct CaptionSegmentRow: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .captionBubbleStyle()
-        .driveCaptionReveal($translationReveal, text: segment.displayTranslatedText ?? "", reduceMotion: reduceMotion)
+        .transaction { $0.animation = nil }
         .sheet(item: $textSelectionRequest) { request in
             TextSelectionSheet(
                 request: request,
@@ -80,31 +80,21 @@ struct CaptionSegmentRow: View {
 
     @ViewBuilder
     private var translationContent: some View {
-        if let translated = segment.displayTranslatedText {
-            Group {
-                if segment.polishedText != nil {
-                    polishedCard(translated)
-                } else {
-                    LiveCaptionText(text: translated, reveal: translationReveal)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .captionAccentLine(accentLineColor)
-                }
-            }
+        let translation = segment.displayTranslatedText
+        if translation != nil || isTranslationPending {
+            // 等待和回填始终占用同一行，原文和气泡不参与译文的动效。
+            CaptionTranslationLine(
+                text: translation ?? "",
+                polished: segment.polishedText != nil,
+                startedAt: translationStart
+            )
+            .captionAccentLine(accentLineColor)
+            .accessibilityHidden(translation == nil)
             .contentShape(Rectangle())
             .onLongPressGesture {
-                textSelectionRequest = TextSelectionRequest(title: "选择译文", text: translated)
+                guard let translation else { return }
+                textSelectionRequest = TextSelectionRequest(title: "选择译文", text: translation)
             }
-        } else if isTranslationPending {
-            // 为异步译文预留一行，常见的短译文出现时卡片无需再增高。
-            Text("译文")
-                .font(.subheadline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .hidden()
-                .accessibilityHidden(true)
-                .transition(.identity)
         } else if showTranslationFailure {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.circle.fill")
@@ -123,20 +113,38 @@ struct CaptionSegmentRow: View {
             .captionAccentLine(accentLineColor)
         }
     }
+}
 
-    /// 润色稿沿用译文竖线，标题与正文共用同一左边缘。
-    private func polishedCard(_ text: String) -> some View {
+/// 译文的动画时钟和状态只更新这一行，不触发原文的分词、手势或卡片背景刷新。
+private struct CaptionTranslationLine: View {
+    let text: String
+    let polished: Bool
+    let startedAt: ContinuousClock.Instant?
+    @State private var reveal: LiveCaptionReveal
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(text: String, polished: Bool, startedAt: ContinuousClock.Instant?) {
+        self.text = text
+        self.polished = polished
+        self.startedAt = startedAt
+        _reveal = State(initialValue: LiveCaptionReveal(visibleText: text, startedAt: startedAt))
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Label("AI 润色", systemImage: "pencil")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            LiveCaptionText(text: text, reveal: translationReveal)
+            if polished {
+                Label("AI 润色", systemImage: "pencil")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            LiveCaptionText(text: text, reveal: reveal, startedAt: startedAt)
                 .font(.subheadline)
-                .lineSpacing(2)
-                .foregroundStyle(.primary)
+                .lineSpacing(polished ? 2 : 0)
+                .foregroundStyle(polished ? Color.primary : Color.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .captionAccentLine(accentLineColor)
+        .driveCaptionReveal($reveal, text: text, reduceMotion: reduceMotion, startedAt: startedAt)
+        .transition(.identity)
     }
 }

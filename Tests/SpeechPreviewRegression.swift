@@ -4,7 +4,7 @@ import Speech
 
 // 在 macOS 26+ 上运行：
 // xcrun swiftc -target "$(uname -m)-apple-macos26.0" Sources/Models/CaptionText.swift \
-//   Sources/Services/SpeechPreviewBuffer.swift \
+//   Sources/Services/SpeechPreviewBuffer.swift Sources/Views/LiveCaptionReveal.swift \
 //   Tests/SpeechPreviewRegression.swift -o /tmp/cueweft-preview && /tmp/cueweft-preview
 @main
 struct SpeechPreviewRegression {
@@ -45,6 +45,7 @@ struct SpeechPreviewRegression {
         overlappingWithoutWordTimes()
         randomizedRevisions()
         longSpeech()
+        translationReveal()
         print("字幕时间线回归检查通过")
     }
 
@@ -201,6 +202,38 @@ struct SpeechPreviewRegression {
                 precondition(stream.committed + stream.pending == expected)
             }
         }
+    }
+
+    private static func translationReveal() {
+        let now = ContinuousClock().now
+        var arrivals = CaptionTranslationStarts()
+        let id = UUID()
+        arrivals.record(id, at: now)
+        let firstFrame = now.advanced(by: .milliseconds(16))
+        for text in ["好", "你好，世界！", "Hello 👋🏽", String(repeating: "长句翻译", count: 300)] {
+            // 缓存命中时译文与气泡同帧出现，仍应与随后回填的字幕共用同一渐显进度。
+            var cached = LiveCaptionReveal(visibleText: text, startedAt: arrivals[id], now: firstFrame)
+            var regular = LiveCaptionReveal()
+            regular.update(text, at: now)
+            precondition(!cached.batches.isEmpty && cached.batches.count <= 6)
+            precondition(cached.batches.map(\.range) == regular.batches.map(\.range))
+            precondition(cached.batches.map(\.start) == regular.batches.map(\.start))
+            precondition(cached.batches.flatMap { $0.range } == Array(0..<text.count))
+            cached.finish()
+            cached.update(text, at: firstFrame)
+            precondition(cached.batches.isEmpty && cached.text == text)
+        }
+
+        let past = now.advanced(by: LiveCaptionReveal.maximumDuration)
+        let old = LiveCaptionReveal(visibleText: "旧译文", startedAt: arrivals[id], now: past)
+        precondition(old.batches.isEmpty && old.text == "旧译文")
+        arrivals.record(UUID(), at: past)
+        precondition(arrivals[id] == nil)
+        var corrected = LiveCaptionReveal(visibleText: "甲乙丙")
+        corrected.update("甲丁丙", at: now)
+        precondition(corrected.batches.map(\.range) == [1..<2])
+        corrected.showImmediately("甲丁丙")
+        precondition(corrected.deadline == nil)
     }
 
     private static func longSpeech() {
