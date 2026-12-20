@@ -18,6 +18,8 @@ protocol SpeechRecognizing: AnyObject {
 
     func start() async
     func stop()
+    /// 清空临时识别结果，继续接收同一条音频流。
+    func discardPreview()
 
     /// 以外部音频流启动识别（系统共享音频，不启动麦克风引擎）
     func startExternalAudio(sessionStartedAt: Date) async

@@ -17,6 +17,8 @@ final class SampleHandler: RPBroadcastSampleHandler {
     private var lastPresenceWrite: ContinuousClock.Instant?
     private var appAudioConverter = BroadcastAudioConverter()
     private var microphoneConverter = BroadcastAudioConverter()
+    private var timeline = BroadcastAudioTimeline()
+    private var tailTimer: DispatchSourceTimer?
     private let pendingAudio = DispatchSemaphore(value: 48)
     private let logger = Logger(subsystem: "com.example.cueweft.broadcast", category: "Audio")
     /// ReplayKit 串行调用采样与广播生命周期回调。
@@ -34,6 +36,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
         hasLoggedCopyFailure = false
         queue.async { [weak self] in
             guard let self else { return }
+            self.pendingPackets.removeAll()
             self.isBroadcasting = true
             let sessionID = UUID()
             self.presenceSessionID = sessionID
@@ -45,7 +48,9 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
     }
 
-    override func broadcastPaused() {}
+    override func broadcastPaused() {
+        queue.async { [weak self] in self?.finishTimeline() }
+    }
 
     override func broadcastResumed() {
         queue.async { [weak self] in
@@ -60,11 +65,20 @@ final class SampleHandler: RPBroadcastSampleHandler {
     override func broadcastFinished() {
         queue.async { [weak self] in
             guard let self else { return }
+            self.finishTimeline()
+            self.tailTimer?.cancel()
+            self.tailTimer = nil
             self.isBroadcasting = false
             self.reconnectScheduled = false
             if let sessionID = self.presenceSessionID {
                 BroadcastPresence.write(id: sessionID, isBroadcasting: false)
                 self.presenceSessionID = nil
+            }
+            // 已连接时先把收尾前积压的包按原顺序交给 TCP，再提交停止标记。
+            if let connection = self.connection, self.isConnected {
+                while let data = self.pendingPackets.popFirst() {
+                    connection.send(content: data, completion: .contentProcessed { _ in })
+                }
             }
             self.pendingPackets.removeAll()
             self.inFlightPackets = 0
@@ -100,28 +114,50 @@ final class SampleHandler: RPBroadcastSampleHandler {
             return
         }
 
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let scale = CMTimeScale(AudioStreamProtocol.sampleRate)
+        let timestamp = pts.isNumeric ? CMTimeConvertScale(pts, timescale: scale, method: .default).value : nil
         queue.async { [weak self, pendingAudio = self.pendingAudio] in
             defer { pendingAudio.signal() }
-            self?.processOwnedPCM(pcm, isAppAudio: isAppAudio)
+            self?.processOwnedPCM(pcm, isAppAudio: isAppAudio, timestamp: timestamp)
         }
     }
 
-    private func processOwnedPCM(_ pcm: AVAudioPCMBuffer, isAppAudio: Bool) {
+    private func processOwnedPCM(_ pcm: AVAudioPCMBuffer, isAppAudio: Bool, timestamp: Int64?) {
         guard isBroadcasting else { return }
         autoreleasepool {
             let converted = isAppAudio ? appAudioConverter.convert(pcm) : microphoneConverter.convert(pcm)
-            guard let converted, let packet = Self.makePacket(from: converted) else {
+            guard let converted, let samples = converted.int16ChannelData?[0] else {
                 if !hasLoggedConversionFailure {
                     hasLoggedConversionFailure = true
                     logger.error("无法转换 ReplayKit 音频采样")
                 }
                 return
             }
-            send(packet)
+            let input = UnsafeBufferPointer(start: samples, count: Int(converted.frameLength))
+            let output = timeline.push(input, at: timestamp, track: isAppAudio ? .app : .microphone)
+            sendAudio(output)
+            if timeline.hasPending { scheduleTailFlush() }
         }
     }
 
+    private func scheduleTailFlush() {
+        if tailTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.setEventHandler { [weak self] in self?.finishTimeline() }
+            timer.resume()
+            tailTimer = timer
+        }
+        tailTimer?.schedule(deadline: .now() + .milliseconds(65))
+    }
+
+    private func finishTimeline() {
+        let samples = timeline.finish()
+        sendAudio(samples)
+    }
+
     private func resetConverters() {
+        timeline = BroadcastAudioTimeline()
         appAudioConverter = BroadcastAudioConverter()
         microphoneConverter = BroadcastAudioConverter()
         hasLoggedConversionFailure = false
@@ -241,14 +277,22 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
     // MARK: - 音频转换与打包
 
-    private static func makePacket(from pcm: AVAudioPCMBuffer) -> Data? {
-        guard pcm.frameLength > 0, let samples = pcm.int16ChannelData else { return nil }
-        let byteCount = Int(pcm.frameLength) * MemoryLayout<Int16>.size
-        var packet = Data(capacity: byteCount + 4)
-        var length = UInt32(byteCount).bigEndian
-        packet.append(Data(bytes: &length, count: 4))
-        packet.append(Data(bytes: samples[0], count: byteCount))
-        return packet
+    private func sendAudio(_ samples: [Int16]) {
+        guard !samples.isEmpty else { return }
+        samples.withUnsafeBytes { bytes in
+            var start = 0
+            while start < bytes.count {
+                var size = min(bytes.count - start, AudioStreamProtocol.maxPacketBytes)
+                // 两个样本也可能恰好编码成 STOP，拆成两个单样本包。
+                if size == 4, bytes[start...].elementsEqual(AudioStreamProtocol.stopPayload) { size = 2 }
+                var length = UInt32(size).bigEndian
+                var packet = Data(capacity: size + 4)
+                packet.append(Data(bytes: &length, count: 4))
+                packet.append(contentsOf: bytes[start..<(start + size)])
+                send(packet)
+                start += size
+            }
+        }
     }
 
     private static func copyPCMBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {

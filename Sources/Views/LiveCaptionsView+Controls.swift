@@ -24,6 +24,14 @@ extension LiveCaptionsView {
                     .onTapGesture { viewModel.dismissInfoMessage() }
             }
 
+            if viewModel.state == .listening,
+               settings.sourceLanguageIdentifier != viewModel.sourceIdentifier ||
+               settings.targetLanguageIdentifier != viewModel.targetIdentifier {
+                Text("新语言将在下次识别时生效")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             HStack(spacing: 10) {
                 if viewModel.state == .listening {
                     // 液态玻璃容器：每个按钮独立响应按压形变，相邻玻璃自动融合成胶囊

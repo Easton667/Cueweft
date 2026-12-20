@@ -11,7 +11,8 @@ struct RootTabView: View {
     @State private var configuration: TranslationSession.Configuration?
 
     var body: some View {
-        TabView {
+        let pair = languagePair
+        return TabView {
             Tab("实时字幕", systemImage: "captions.bubble") {
                 LiveCaptionsView()
             }
@@ -22,15 +23,21 @@ struct RootTabView: View {
                 SettingsView()
             }
         }
-        .task(id: languagePair) {
-            let pair = languagePair
+        .task(id: pair) {
+            guard !Task.isCancelled, pair == languagePair else { return }
+            viewModel.translationService.setLanguagePair(source: pair.source, target: pair.target)
             let selected = await translationConfiguration(for: pair)
             guard !Task.isCancelled, pair == languagePair else { return }
             configuration = selected
             configuredPair = pair
         }
-        .translationTask(configuredPair == languagePair ? configuration : nil) { session in
-            await viewModel.keepTranslationSessionAlive(session)
+        .translationTask(configuredPair == pair ? configuration : nil) { session in
+            guard !Task.isCancelled, languagePair == pair else { return }
+            await viewModel.keepTranslationSessionAlive(session, for: pair)
+        }
+        .onChange(of: viewModel.translationRevision) { _, _ in
+            guard configuredPair == pair else { return }
+            configuration?.invalidate()
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             // 放在根视图：分屏/切换页签时字幕页不一定收到生命周期回调
@@ -39,7 +46,10 @@ struct RootTabView: View {
     }
 
     private var languagePair: TranslationLanguagePair {
-        TranslationLanguagePair(source: sourceLanguage, target: targetLanguage)
+        viewModel.recordingLanguagePair ?? TranslationLanguagePair(
+            source: Locale.Language(identifier: settings.sourceLanguageIdentifier),
+            target: Locale.Language(identifier: settings.targetLanguageIdentifier)
+        )
     }
 
     // 只在低延迟模型已安装时切换，其他情况保留系统默认的下载和翻译流程。
@@ -51,13 +61,5 @@ struct RootTabView: View {
             }
         }
         return .init(source: pair.source, target: pair.target)
-    }
-
-    private var sourceLanguage: Locale.Language {
-        Locale.Language(identifier: settings.sourceLanguageIdentifier)
-    }
-
-    private var targetLanguage: Locale.Language {
-        Locale.Language(identifier: settings.targetLanguageIdentifier)
     }
 }

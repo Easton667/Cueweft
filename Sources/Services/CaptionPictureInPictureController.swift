@@ -178,6 +178,19 @@ final class CaptionPictureInPictureController: NSObject {
               UIApplication.shared.applicationState == .active, controller.isPictureInPicturePossible else { return }
         cancelStartTimeout()
         startStage = .starting
+        // 系统在启动途中切后台时可能缺少结束回调，不能永久卡在 starting。
+        startTimeoutTask = Task { @MainActor [weak self, weak controller] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, let controller, !Task.isCancelled,
+                  self.pipController === controller, self.startStage == .starting else { return }
+            if controller.isPictureInPictureActive {
+                self.confirmStart()
+            } else {
+                controller.delegate = nil
+                controller.stopPictureInPicture()
+                self.recoverFromStartFailure()
+            }
+        }
         controller.startPictureInPicture()
     }
 
@@ -377,6 +390,11 @@ extension CaptionPictureInPictureController: AVPictureInPictureSampleBufferPlayb
 extension CaptionPictureInPictureController: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
         guard pipController === controller else { return }
+        confirmStart()
+    }
+
+    private func confirmStart() {
+        cancelStartTimeout()
         startStage = .idle
         setActive(true)
         refresh()
@@ -392,7 +410,8 @@ extension CaptionPictureInPictureController: AVPictureInPictureControllerDelegat
         failedToStartPictureInPictureWithError error: Error
     ) {
         Task { @MainActor [weak self, weak controller] in
-            guard let self, let controller, self.pipController === controller else { return }
+            guard let self, let controller, self.pipController === controller,
+                  self.startStage == .starting, !self.isActive else { return }
             self.recoverFromStartFailure()
         }
     }

@@ -1,0 +1,216 @@
+import CoreMedia
+import Foundation
+import Speech
+
+// 在 macOS 26+ 上运行：
+// xcrun swiftc -target "$(uname -m)-apple-macos26.0" Sources/Models/CaptionText.swift \
+//   Sources/Services/SpeechPreviewBuffer.swift \
+//   Tests/SpeechPreviewRegression.swift -o /tmp/cueweft-preview && /tmp/cueweft-preview
+@main
+struct SpeechPreviewRegression {
+    private static func time(_ seconds: Double) -> CMTime {
+        CMTime(seconds: seconds, preferredTimescale: 1000)
+    }
+
+    private static func range(_ start: Double, _ end: Double) -> CMTimeRange {
+        CMTimeRange(start: time(start), end: time(end))
+    }
+
+    private struct Stream {
+        var buffer = SpeechPreviewBuffer()
+        var committed: [String] = []
+        var pending: [String] { buffer.fragments.map(\.text) }
+
+        mutating func push(_ text: String, _ start: Double, _ end: Double, through: Double = 0) {
+            accept(AttributedString(text), range(start, end), through: through, final: through >= end)
+        }
+
+        mutating func accept(_ text: AttributedString, _ span: CMTimeRange, through: Double, final: Bool) {
+            let batch = buffer.apply(text, range: span, finalizedTo: time(through), isFinal: final)
+            committed.append(contentsOf: batch.map(\.text))
+        }
+    }
+
+    static func main() {
+        repeatedResults()
+        implicitFinalization()
+        overlappingResults()
+        crossingWord()
+        singleTimestamp()
+        missingTiming()
+        clearDuringSpeech()
+        cumulativeCorrections()
+        untimedPunctuation()
+        sameWordsAtDifferentTimes()
+        overlappingWithoutWordTimes()
+        randomizedRevisions()
+        longSpeech()
+        print("字幕时间线回归检查通过")
+    }
+
+    private static func repeatedResults() {
+        var stream = Stream()
+        stream.push("试", 0, 1)
+        stream.push("试一下", 0, 2)
+        stream.push("试一下", 0, 2, through: 2)
+        stream.push("试一下", 0, 2, through: 2)
+        stream.push("试一", 0, 1.5)
+        precondition(stream.committed == ["试一下"] && stream.pending.isEmpty)
+        // 同样的文字来自下一段音频，必须保留。
+        stream.push("试一下", 2, 4, through: 4)
+        precondition(stream.committed == ["试一下", "试一下"] && stream.pending.isEmpty)
+    }
+
+    private static func implicitFinalization() {
+        var stream = Stream()
+        stream.push("甲", 0, 1)
+        stream.push("乙", 1, 2)
+        stream.push("丙", 2, 3, through: 1)
+        precondition(stream.committed == ["甲"] && stream.pending == ["乙", "丙"])
+        stream.push("丙。", 2, 3, through: 3)
+        precondition(stream.committed == ["甲", "乙", "丙。"] && stream.pending.isEmpty)
+        stream.push("旧稿", 0, 3)
+        precondition(stream.pending.isEmpty)
+    }
+
+    private static func overlappingResults() {
+        var stream = Stream()
+        stream.push("甲乙丙", 0, 3)
+        stream.push("甲乙", 0, 2, through: 2)
+        precondition(stream.committed == ["甲乙"] && stream.pending == ["丙"])
+        stream.push("甲乙丙丁", 0, 4, through: 4)
+        precondition(stream.committed == ["甲乙", "丙丁"] && stream.pending.isEmpty)
+        stream.push("戊", 4, 5)
+        stream.push(".", 5, 6, through: 6)
+        precondition(stream.committed.last == "戊" && stream.pending.isEmpty)
+    }
+
+    private static func crossingWord() {
+        var stream = Stream()
+        var phrase = AttributedString("")
+        for (word, start, end) in [("甲", 0.0, 1.1), ("乙", 1.1, 2.1), ("丙", 2.1, 3.0)] {
+            var part = AttributedString(word)
+            part[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] = range(start, end)
+            phrase.append(part)
+        }
+        stream.accept(phrase, range(0, 3), through: 0, final: false)
+        stream.push("乙改", 1, 2.2, through: 2.2)
+        precondition(stream.committed == ["甲", "乙改"] && stream.pending == ["丙"])
+    }
+
+    private static func singleTimestamp() {
+        var stream = Stream()
+        var phrase = AttributedString("开头中间结尾")
+        phrase[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] = range(0, 6)
+        stream.accept(phrase, range(0, 6), through: 0, final: false)
+        stream.push("中间", 2, 4, through: 4)
+        precondition(stream.committed == ["开头", "中间"] && stream.pending == ["结尾"])
+        stream.push("结尾", 4, 6, through: 6)
+        stream.accept(AttributedString("结尾"), .invalid, through: 6, final: true)
+        precondition(stream.committed == ["开头", "中间", "结尾"] && stream.pending.isEmpty)
+    }
+
+    private static func missingTiming() {
+        var stream = Stream()
+        stream.push("尾句", 0, 1)
+        stream.accept(AttributedString("尾句"), .invalid, through: 0, final: true)
+        precondition(stream.committed == ["尾句"] && stream.pending.isEmpty)
+        stream.accept(AttributedString("下句"), .invalid, through: 0, final: false)
+        precondition(stream.pending == ["下句"])
+        stream.accept(AttributedString("下句"), .invalid, through: 0, final: true)
+        precondition(stream.committed == ["尾句", "下句"] && stream.pending.isEmpty)
+    }
+
+    private static func clearDuringSpeech() {
+        var stream = Stream()
+        stream.push("之前说的", 0, 2)
+        stream.buffer.discardPreview()
+        stream.push("之前说的。", 0, 2, through: 2)
+        precondition(stream.pending.isEmpty && stream.committed.isEmpty)
+        stream.push("之前说的后半句", 0, 4, through: 4)
+        precondition(stream.committed == ["后半句"])
+        stream.push("之前说的", 4, 5, through: 5)
+        precondition(stream.committed == ["后半句", "之前说的"])
+    }
+
+    private static func cumulativeCorrections() {
+        var stream = Stream()
+        stream.push("今天", 0, 1, through: 1)
+        stream.push("天气", 1, 2, through: 2)
+        stream.push("今天天气很", 0, 3)
+        precondition(stream.pending == ["很"])
+        stream.push("今天天气很好", 0, 4, through: 4)
+        stream.push("今天天气很好。", 0, 4, through: 4)
+        precondition(stream.committed == ["今天", "天气", "很好"] && stream.pending.isEmpty)
+        stream.push("今天，天气很好。明天呢？", 0, 6, through: 6)
+        precondition(stream.committed.last == "明天呢？" && stream.pending.isEmpty)
+    }
+
+    private static func untimedPunctuation() {
+        var stream = Stream()
+        stream.push("第一", 0, 1)
+        stream.push("句", 1, 2)
+        stream.accept(AttributedString("第一句。"), .invalid, through: 2, final: true)
+        stream.accept(AttributedString("第一句"), .invalid, through: 2, final: true)
+        precondition(stream.committed == ["第一句。"] && stream.pending.isEmpty)
+        stream.push("第二句", 2, 4)
+        stream.accept(AttributedString("第二句！"), .invalid, through: 0, final: true)
+        precondition(stream.committed == ["第一句。", "第二句！"] && stream.pending.isEmpty)
+    }
+
+    private static func sameWordsAtDifferentTimes() {
+        var stream = Stream()
+        for i in 0..<100 {
+            let start = Double(i)
+            stream.push("好", start, start + 1)
+            stream.push("好", start, start + 1, through: start + 1)
+            stream.push("好", start, start + 1, through: start + 1)
+        }
+        precondition(stream.committed == Array(repeating: "好", count: 100))
+        precondition(stream.pending.isEmpty)
+    }
+
+    private static func overlappingWithoutWordTimes() {
+        var stream = Stream()
+        stream.push("Hello.", 0, 1, through: 1)
+        stream.push("Hello, everyone!", 0, 2, through: 2)
+        stream.push("Next", 1.99, 3, through: 3)
+        precondition(stream.committed == ["Hello.", "everyone!", "Next"])
+        precondition(stream.pending.isEmpty)
+    }
+
+    private static func randomizedRevisions() {
+        var seed: UInt64 = 1927
+        func next(_ upper: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1
+            return Int(seed >> 32) % upper
+        }
+
+        for _ in 0..<100 {
+            var stream = Stream()
+            var expected: [String] = []
+            for i in 0..<50 {
+                let start = Double(i)
+                let word = ["甲", "甲", "丙", "丁"][next(4)]
+                stream.push("待修改", start, start + 1)
+                stream.push(word, start, start + 1)
+                expected.append(word)
+                let marker = Double(next(i + 2))
+                stream.push(word, start, start + 1, through: marker)
+                if marker > 0 { stream.push("过期", 0, marker, through: marker) }
+                precondition(stream.committed + stream.pending == expected)
+            }
+        }
+    }
+
+    private static func longSpeech() {
+        var stream = Stream()
+        let text = String(repeating: "连续发言", count: 500)
+        stream.push(text, 0, 7.9)
+        precondition(stream.buffer.finalizationBoundary(after: 0) == nil)
+        stream.push(text, 0, 8.2)
+        precondition(stream.buffer.finalizationBoundary(after: 0) != nil)
+        stream.push(text, 0, 8.2, through: 8.2)
+        precondition(stream.committed == [text] && stream.pending.isEmpty)
+    }
+}

@@ -127,6 +127,11 @@ final class SpeechRecognizerService: SpeechRecognizing {
         resetEngine(deactivateAudioSession: true)
     }
 
+    func discardPreview() {
+        preview.discardPreview()
+        externalAudioBacklog.removeAll()
+    }
+
     private func commitRemainingPreview() {
         guard isRunning else { return }
         let remaining = preview.fragments
@@ -314,15 +319,14 @@ final class SpeechRecognizerService: SpeechRecognizing {
 
     private func receiveResult(_ result: SpeechTranscriber.Result, generation: Int) {
         guard isCurrent(generation), isRunning else { return }
-        let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasText = text.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains)
-        guard result.isFinal || hasText else { return }
+        let ready = preview.apply(
+            result.text, range: result.range, finalizedTo: result.resultsFinalizationTime, isFinal: result.isFinal
+        )
         #if CUEWEFT_DIAGNOSTICS
-        if hasText { CaptionTimings.receivedText() }
+        if !ready.isEmpty || !preview.fragments.isEmpty { CaptionTimings.receivedText() }
         #endif
-        preview.apply(result, text: text)
-        if result.isFinal, !text.isEmpty {
-            submitSegment(text, audioRange: result.range)
+        for fragment in ready {
+            submitSegment(fragment.text, audioRange: fragment.range)
         }
         onPartialUpdate?(CaptionText.join(preview.fragments.map(\.text)))
         if !result.isFinal, let analyzer {
@@ -381,14 +385,12 @@ final class SpeechRecognizerService: SpeechRecognizing {
         }
     }
 
-    // MARK: - 分段提交
-
     /// 段落落库：优先使用识别结果携带的音频时间，缺失时沿用上一段结束时间
     private func submitSegment(_ text: String, audioRange: CMTimeRange?) {
-        let now = max(0, Date().timeIntervalSince(sessionStartDate))
+        let now = max(lastSegmentEnd, Date().timeIntervalSince(sessionStartDate))
         let seconds = audioRange.map { CMTimeGetSeconds($0.start) }
         let elapsed = seconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-        let start = min(elapsed.map { $0 + analysisTimeOffset } ?? lastSegmentEnd, now)
+        let start = max(lastSegmentEnd, min(elapsed.map { $0 + analysisTimeOffset } ?? lastSegmentEnd, now))
         let audioDuration = audioRange.map { CMTimeGetSeconds($0.duration) }
         let duration = audioDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
         lastSegmentEnd = min(now, start + duration)

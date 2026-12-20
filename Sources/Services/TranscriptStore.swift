@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import OSLog
 
@@ -6,27 +7,49 @@ import OSLog
 final class TranscriptStore: ObservableObject {
 
     @Published private(set) var sessions: [TranscriptSession] = []
+    @Published private(set) var isLoading = true
+
+    private var changedDuringLoad: Set<UUID> = []
+    private var queuedWrites: [UUID: TranscriptWrite] = [:]
 
     private let directoryURL: URL
     private let diskQueue = DispatchQueue(label: "com.example.cueweft.transcripts", qos: .utility)
     private let logger = Logger(subsystem: "com.example.cueweft", category: "TranscriptStore")
 
-    init() {
+    convenience init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        directoryURL = documents.appendingPathComponent("Transcripts", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        self.init(directoryURL: documents.appendingPathComponent("Transcripts", isDirectory: true))
+    }
 
+    init(directoryURL: URL) {
+        self.directoryURL = directoryURL
         loadSessions()
     }
 
     func save(_ session: TranscriptSession) {
         upsert(session)
+        enqueueWrite(session)
+    }
+
+    private func enqueueWrite(_ session: TranscriptSession) {
+        if isLoading { changedDuringLoad.insert(session.id) }
+        let id = session.id
+        if queuedWrites[id]?.replaceIfPending(session) == true { return }
+        let write = TranscriptWrite(session)
+        queuedWrites[id] = write
         let url = fileURL(for: session)
-        diskQueue.async { [logger] in
+        diskQueue.async { [weak self, logger] in
+            guard let snapshot = write.take() else { return }
+            defer {
+                Task { @MainActor [weak self] in
+                    guard self?.queuedWrites[id] === write else { return }
+                    self?.queuedWrites.removeValue(forKey: id)
+                }
+            }
             do {
                 let encoder = JSONEncoder()
                 encoder.dateEncodingStrategy = .iso8601
-                let data = try encoder.encode(session)
+                let data = try encoder.encode(snapshot)
                 try data.write(to: url, options: .atomic)
             } catch {
                 logger.error("保存记录失败：\(error.localizedDescription)")
@@ -44,10 +67,13 @@ final class TranscriptStore: ObservableObject {
     }
 
     func updateSegment(_ segmentID: UUID, in sessionID: UUID, _ change: (inout CaptionSegment) -> Void) {
-        update(sessionID) { session in
-            guard let index = session.segments.firstIndex(where: { $0.id == segmentID }) else { return }
-            change(&session.segments[index])
-        }
+        guard let row = sessions.firstIndex(where: { $0.id == sessionID }),
+              let index = sessions[row].segments.lastIndex(where: { $0.id == segmentID }) else { return }
+        var updated = sessions[row].segments[index]
+        change(&updated)
+        guard updated != sessions[row].segments[index] else { return }
+        sessions[row].segments[index] = updated
+        enqueueWrite(sessions[row])
     }
 
     /// 按 id 覆盖或插入，并维持按开始时间倒序
@@ -63,6 +89,9 @@ final class TranscriptStore: ObservableObject {
     func delete(_ session: TranscriptSession) {
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         let removed = sessions.remove(at: index)
+        if isLoading { changedDuringLoad.insert(removed.id) }
+        // 后续同 ID 的保存也必须排在删除之后，不能更新删除之前的待写快照。
+        queuedWrites.removeValue(forKey: removed.id)
         let url = fileURL(for: removed)
         // 删除与写盘按同样的提交顺序执行，避免在途写入重新创建文件。
         diskQueue.async { [weak self, logger] in
@@ -73,46 +102,88 @@ final class TranscriptStore: ObservableObject {
             } catch {
                 logger.error("删除记录失败：\(error.localizedDescription)")
                 Task { @MainActor [weak self] in
-                    self?.upsert(removed)
+                    guard let self, !self.sessions.contains(where: { $0.id == removed.id }) else { return }
+                    self.upsert(removed)
                 }
             }
         }
     }
 
     private func loadSessions() {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let urls = (try? FileManager.default.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: nil
-        )) ?? []
-        sessions = urls
-            .filter { $0.pathExtension == "json" }
-            .compactMap { url in
-                guard let data = try? Data(contentsOf: url),
-                      let session = try? decoder.decode(TranscriptSession.self, from: data) else { return nil }
-                removeLegacyLocation(from: data, at: url)
-                return session
-            }
-            .sorted { $0.startedAt > $1.startedAt }
-    }
-
-    /// 旧版曾把地图结果存作标题。清除这个字段，保留字幕和其他会话数据。
-    private func removeLegacyLocation(from data: Data, at url: URL) {
-        guard data.range(of: Data("\"locationName\"".utf8)) != nil else { return }
-        diskQueue.async { [logger] in
-            do {
-                guard var json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      json.removeValue(forKey: "locationName") != nil else { return }
-                let sanitized = try JSONSerialization.data(withJSONObject: json)
-                try sanitized.write(to: url, options: .atomic)
-            } catch {
-                logger.error("清理旧版地点字段失败：\(error.localizedDescription)")
+        let directory = directoryURL
+        diskQueue.async { [weak self, logger] in
+            let loaded = Self.readSessions(in: directory, logger: logger)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // 启动期间刚保存或已删除的记录优先于读盘之前的状态。
+                let previous = loaded.filter { !self.changedDuringLoad.contains($0.id) }
+                self.sessions = self.sessions.isEmpty
+                    ? previous
+                    : (self.sessions + previous).sorted { $0.startedAt > $1.startedAt }
+                self.changedDuringLoad.removeAll()
+                self.isLoading = false
             }
         }
     }
 
+    private nonisolated static func readSessions(in directory: URL, logger: Logger) -> [TranscriptSession] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            var result: [TranscriptSession] = []
+            for url in urls where url.pathExtension == "json" {
+                autoreleasepool {
+                    do {
+                        let data = try Data(contentsOf: url)
+                        let session = try decoder.decode(TranscriptSession.self, from: data)
+                        result.append(session)
+                        try removeLegacyLocation(from: data, at: url)
+                    } catch {
+                        logger.error("读取或整理单条历史记录失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+            return result.sorted { $0.startedAt > $1.startedAt }
+        } catch {
+            logger.error("打开历史目录失败：\(error.localizedDescription)")
+            return []
+        }
+    }
+
+    // 在读盘队列原地完成旧字段清理，不能另排写入任务覆盖更新后的内容。
+    private nonisolated static func removeLegacyLocation(from data: Data, at url: URL) throws {
+        guard data.range(of: Data("\"locationName\"".utf8)) != nil,
+              var json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json.removeValue(forKey: "locationName") != nil else { return }
+        let sanitized = try JSONSerialization.data(withJSONObject: json)
+        try sanitized.write(to: url, options: .atomic)
+    }
+
     private func fileURL(for session: TranscriptSession) -> URL {
         directoryURL.appendingPathComponent("\(session.id.uuidString).json")
+    }
+}
+/// 写盘前只保留该记录的最新快照。取走后不能再替换，后续修改会排到串行队列末尾。
+private final class TranscriptWrite: @unchecked Sendable {
+    private let lock = NSLock()
+    private var snapshot: TranscriptSession?
+
+    init(_ session: TranscriptSession) { snapshot = session }
+
+    func replaceIfPending(_ session: TranscriptSession) -> Bool {
+        lock.withLock {
+            guard snapshot != nil else { return false }
+            snapshot = session
+            return true
+        }
+    }
+
+    func take() -> TranscriptSession? {
+        lock.withLock {
+            defer { snapshot = nil }
+            return snapshot
+        }
     }
 }

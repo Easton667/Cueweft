@@ -22,6 +22,7 @@ final class SystemAudioStreamServer {
     private var lastPacketAt: ContinuousClock.Instant?
     private var connectedAt: ContinuousClock.Instant?
     private var receiveBuffer = Data()
+    private var receivePending = false
     private var audioFormat: AVAudioFormat?
     /// 调用方是否希望持续监听；用于监听器进入 waiting/failed 后自动重建
     private var shouldListen = false
@@ -44,6 +45,8 @@ final class SystemAudioStreamServer {
         do {
             let parameters = NWParameters.tcp
             parameters.allowLocalEndpointReuse = true
+            // 共享扩展只连接本机，局域网连接不应抢占当前音频流。
+            parameters.requiredInterfaceType = .loopback
             let listener = try NWListener(using: parameters, on: port)
             listener.newConnectionHandler = { [weak self, weak listener] connection in
                 Task { @MainActor [weak self, weak listener] in
@@ -119,6 +122,7 @@ final class SystemAudioStreamServer {
         connection = nil
         oldConnection?.cancel()
         receiveBuffer.removeAll()
+        receivePending = false
         lastPacketAt = nil
         connectedAt = nil
         isReceivingAudio = false
@@ -170,11 +174,13 @@ final class SystemAudioStreamServer {
     }
 
     private func receiveNext() {
-        guard let connection else { return }
+        guard let connection, !receivePending else { return }
+        receivePending = true
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self, weak connection] data, _, isComplete, error in
             Task { @MainActor [weak self, weak connection] in
                 // 旧连接的接收回调可能晚于新连接到达，不能让它消费或断开新连接
                 guard let self, let connection, self.connection === connection else { return }
+                self.receivePending = false
                 if let data, !data.isEmpty {
                     self.consume(data)
                 }
@@ -205,8 +211,9 @@ final class SystemAudioStreamServer {
                 onBroadcastHeartbeat?()
                 continue
             }
-            guard length <= AudioStreamProtocol.maxPacketBytes else {
-                receiveBuffer.removeAll()
+            // 异常长度后无法确定下一帧边界，断开并等待扩展重连。
+            guard length <= AudioStreamProtocol.maxPacketBytes, length.isMultiple(of: 2) else {
+                handleDisconnect()
                 return
             }
             guard receiveBuffer.count >= 4 + length else { return }

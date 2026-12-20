@@ -25,6 +25,8 @@ final class LiveSessionViewModel: ObservableObject {
     /// 译文生成失败的片段（用于显示提示与重试按钮）
     @Published var failedTranslationIDs: Set<UUID> = []
     @Published var translationIDsInFlight: Set<UUID> = []
+    @Published private(set) var translationRevision = 0
+    var translationTasks: [UUID: Task<Void, Never>] = [:]
     /// 高频出字只通知实时气泡。页面仅需知道预览何时出现或清空。
     let preview = LivePreviewState()
     @Published private(set) var hasLivePreview = false
@@ -113,13 +115,24 @@ final class LiveSessionViewModel: ObservableObject {
     /// 本次录制是否已经尝试过自动开启浮窗，避免用户手动关闭后被反复拉起
     var didAttemptAutoStartVisual = false
 
-    private var microphoneStartTask: Task<Void, Never>?
+    @Published private var microphoneStartTask: Task<Void, Never>?
+
+    // 录制时固定语言对，尾句译文完成后才切到下一次录制的设置。
+    var recordingLanguagePair: TranslationLanguagePair? {
+        guard state == .listening || microphoneStartTask != nil || !translationIDsInFlight.isEmpty,
+              !sourceIdentifier.isEmpty, !targetIdentifier.isEmpty else { return nil }
+        return TranslationLanguagePair(
+            source: Locale.Language(identifier: sourceIdentifier),
+            target: Locale.Language(identifier: targetIdentifier)
+        )
+    }
     var systemAudio = SystemAudioState()
     private var screenCaptureObserver: NSObjectProtocol?
 
     // MARK: - AI 分段缓冲
 
     struct PendingSpeechChunk {
+        let id = UUID()
         let receivedAt = ContinuousClock().now
         let text: String
         let startTime: TimeInterval
@@ -183,20 +196,15 @@ final class LiveSessionViewModel: ObservableObject {
 
 
     private func wireCallbacks() {
+        translationService.onSessionStalled = { [weak self] in
+            self?.translationRevision &+= 1
+        }
         speakerDiarization.onSpansUpdated = { [weak self] in
             self?.updateCaptionSpeakers()
         }
         speechRecognizer.onPartialUpdate = { [weak self] text in
             guard let self, !self.isRecognitionPaused else { return }
             self.publishPartialText(text)
-        }
-        let pendingMicSamples = DispatchSemaphore(value: 48)
-        speechRecognizer.onMicrophoneBuffer = { [weak self] buffer in
-            guard pendingMicSamples.wait(timeout: .now()) == .success else { return }
-            Task { @MainActor [weak self] in
-                defer { pendingMicSamples.signal() }
-                self?.speakerDiarization.append(buffer)
-            }
         }
         speechRecognizer.onFinalSegment = { [weak self] text, startTime, duration in
             self?.handleFinalSegment(text, startTime: startTime, duration: duration)
@@ -266,6 +274,23 @@ final class LiveSessionViewModel: ObservableObject {
 
     // MARK: - 麦克风模式
 
+    private func connectMicrophoneSpeakerInput() {
+        guard settings.speakerDiarizationExperiment else {
+            speechRecognizer.onMicrophoneBuffer = nil
+            return
+        }
+        let recordingID = sessionID
+        let pendingMicSamples = DispatchSemaphore(value: 48)
+        speechRecognizer.onMicrophoneBuffer = { [weak self] buffer in
+            guard pendingMicSamples.wait(timeout: .now()) == .success else { return }
+            Task { @MainActor [weak self] in
+                defer { pendingMicSamples.signal() }
+                guard let self, self.sessionID == recordingID, self.state == .listening else { return }
+                self.speakerDiarization.append(buffer)
+            }
+        }
+    }
+
     private func startMicrophone() async {
         guard state != .listening else { return }
         errorMessage = nil
@@ -278,6 +303,7 @@ final class LiveSessionViewModel: ObservableObject {
 
         guard !Task.isCancelled, audioSourceMode == .microphone else { return }
         speechRecognizer.locale = Locale(identifier: sourceIdentifier)
+        connectMicrophoneSpeakerInput()
         await speechRecognizer.start()
         guard !Task.isCancelled, audioSourceMode == .microphone else { return }
 
@@ -317,6 +343,9 @@ final class LiveSessionViewModel: ObservableObject {
         resetAutomaticVisuals()
         segments = []
         failedTranslationIDs.removeAll()
+        // 已归档的尾句仍可异步回填。这里只解除对上一场任务的跟踪。
+        translationTasks.removeAll()
+        translationIDsInFlight.removeAll()
         resetPartialPreview()
         resetPendingBuffer()
         startNewSessionContext()

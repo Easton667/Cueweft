@@ -106,6 +106,9 @@ extension LiveCaptionsView {
                     listening: viewModel.state == .listening && !viewModel.isRecognitionPaused,
                     liveTextSelection: $liveTextSelection
                 )
+                // 前文移入定稿列表后，剩余预览不能继承上一句同位置的出字状态。
+                .id("live-preview-" + (segments.last?.id.uuidString ?? "initial"))
+                .transition(.identity)
             }
 
             Color.clear.frame(height: segments.isEmpty && !showsLiveBubble ? 13 : 23)
@@ -196,7 +199,7 @@ private struct LivePreviewRows: View {
                         after: index == 0 ? previousSpeaker : speaker,
                         hasPrevious: hasPrevious || index > 0
                     )
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
                 }
             }
         }

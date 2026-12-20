@@ -18,18 +18,26 @@ struct TranscriptListView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.sessions.isEmpty {
+                if store.isLoading && store.sessions.isEmpty {
+                    ProgressView("正在加载历史记录…")
+                } else if store.sessions.isEmpty {
                     ContentUnavailableView(
                         "暂无记录",
                         systemImage: "tray",
                         description: Text("完成一次实时字幕后，会话记录会显示在这里。")
                     )
                 } else {
+                    let rows = store.sessions
                     List {
-                        ForEach(store.sessions) { session in
+                        ForEach(rows) { session in
                             historyRow(session)
                         }
-                        .onDelete(perform: isSelecting ? nil : deleteRows)
+                        .onDelete(perform: isSelecting ? nil : { offsets in
+                            // 手势期间可能刚插入一场新录制，按用户看到的快照定位。
+                            for index in offsets where rows.indices.contains(index) {
+                                store.delete(rows[index])
+                            }
+                        })
                     }
                     .softVerticalScrollEdges()
                 }
@@ -126,11 +134,6 @@ struct TranscriptListView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected && isSelecting ? .isSelected : [])
-    }
-
-    private func deleteRows(at offsets: IndexSet) {
-        let records = offsets.map { store.sessions[$0] }
-        records.forEach { store.delete($0) }
     }
 
     private func sessionRow(_ session: TranscriptSession) -> some View {

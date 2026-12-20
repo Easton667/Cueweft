@@ -25,6 +25,22 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      - name: 音频、翻译、历史与字幕回归测试
+        if: ${{ !inputs.diagnostics }}
+        run: |
+          xcrun swiftc -swift-version 5 Broadcast/BroadcastAudioTimeline.swift \
+            Tests/BroadcastAudioRegression.swift -o "$RUNNER_TEMP/cueweft-audio"
+          "$RUNNER_TEMP/cueweft-audio"
+          xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos26.0" \
+            Sources/Models/CaptionSpeaker.swift Sources/Models/CaptionSegment.swift \
+            Sources/Models/TranscriptSession.swift Sources/Services/TranscriptStore.swift \
+            Sources/Services/TranslationService.swift Tests/HistoryRegression.swift -o "$RUNNER_TEMP/cueweft-history"
+          "$RUNNER_TEMP/cueweft-history"
+          xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos26.0" \
+            Sources/Models/CaptionText.swift Sources/Services/SpeechPreviewBuffer.swift \
+            Tests/SpeechPreviewRegression.swift -o "$RUNNER_TEMP/cueweft-preview"
+          "$RUNNER_TEMP/cueweft-preview"
+
       - name: Generate Xcode project
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen

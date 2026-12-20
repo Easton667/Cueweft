@@ -130,11 +130,20 @@ extension LiveSessionViewModel {
         guard state == .listening, audioSourceMode == .systemAudio else { return }
         isRecognitionPaused.toggle()
         if isRecognitionPaused {
+            // 只结束识别器，广播、TCP 连接及本次记录继续保留。
+            cancelRecognitionStart()
+            speechRecognizer.stop()
             flushPendingBuffer()
             resetPartialPreview()
-        } else if systemAudioServer.isReceivingAudio {
-            startExternalRecognitionIfNeeded()
+            speakerDiarization.interruptStream()
+            resetExternalRecognitionRetry()
+        } else {
+            // 等首个新包到达，避免沿用暂停前的连接状态和声音时间。
+            systemAudio.latestAudioPacket = nil
+            systemAudio.latestSound = nil
+            refreshSystemAudioInputStage()
         }
+        updateVisuals(original: livePlaceholderText, translated: nil)
     }
 
     func endSystemAudioFromButton() {
@@ -347,7 +356,7 @@ extension LiveSessionViewModel {
             cancelRecognitionStart()
             handleExternalRecognitionError("语音识别启动超时，正在重试。")
         }
-        if systemAudioServer.isReceivingAudio {
+        if systemAudio.latestAudioPacket != nil, systemAudioServer.isReceivingAudio {
             startExternalRecognitionIfNeeded()
         }
     }

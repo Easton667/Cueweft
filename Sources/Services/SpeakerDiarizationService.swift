@@ -36,6 +36,7 @@ final class SpeakerDiarizationService: ObservableObject {
     var onSpansUpdated: (() -> Void)?
 
     private var engine: SpeakerDiarizationEngine?
+    private var streamRevision = 0
     private var spans: [SpeakerSpan] = []
     private var coverage: [String: [Range<TimeInterval>]] = [:]
     /// 按 FluidAudio 的 speakerId 累计说话人资料与性别
@@ -50,8 +51,10 @@ final class SpeakerDiarizationService: ObservableObject {
         guard engine == nil else { return }
         let engine = SpeakerDiarizationEngine()
         self.engine = engine
+        streamRevision = 0
         engine.onUpdate = { [weak self, weak engine] update in
             guard let self, let engine, self.engine === engine, self.isReady else { return }
+            guard self.streamRevision == update.streamRevision else { return }
             self.apply(update)
         }
         resetSessionMetrics()
@@ -117,6 +120,12 @@ final class SpeakerDiarizationService: ObservableObject {
     func append(_ buffer: AVAudioPCMBuffer) {
         guard isReady else { return }
         engine?.append(buffer)
+    }
+
+    func interruptStream() {
+        streamRevision &+= 1
+        engine?.interruptStream()
+        currentSpeaker = nil
     }
 
     func stop() {

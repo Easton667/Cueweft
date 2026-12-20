@@ -4,12 +4,19 @@ import Translation
 
 extension LiveSessionViewModel {
     func clearSegments() {
+        speechRecognizer.discardPreview()
         resetSpeakerNameAnalysis()
         resetPendingBuffer()
         segments = []
         failedTranslationIDs.removeAll()
+        if state == .listening {
+            for task in translationTasks.values { task.cancel() }
+        }
+        translationTasks.removeAll()
+        translationIDsInFlight.removeAll()
         resetPartialPreview()
-        sessionStart = Date()
+        // 识别器和说话人时间轴仍以本次录制开始为零点。
+        if state == .listening { updateVisuals(original: livePlaceholderText, translated: nil) }
     }
 
     /// AI 润色结果回填到对应字幕片段
@@ -23,8 +30,8 @@ extension LiveSessionViewModel {
     /// 接入 SwiftUI translationTask 提供的系统翻译会话
     /// 保持 translationTask 的 action 存活：TranslationSession 只在 action 执行期间有效，
     /// 提前返回后再用旧 session 翻译属于未定义行为，可能出现闪退。
-    func keepTranslationSessionAlive(_ session: TranslationSession) async {
-        let token = translationService.attach(session: session)
+    func keepTranslationSessionAlive(_ session: TranslationSession, for pair: TranslationLanguagePair) async {
+        guard let token = translationService.attach(session: session, for: pair) else { return }
         defer { translationService.detach(token: token) }
         // 仅在 SwiftUI 取消任务时结束会话，空闲期间无需定时唤醒。
         let lifetime = AsyncStream<Void>.makeStream()
@@ -130,11 +137,15 @@ extension LiveSessionViewModel {
     private func segmentAndCommitPending() async {
         isSegmentingPending = true
         let chunks = pendingChunks
+        guard let batchID = chunks.first?.id else {
+            isSegmentingPending = false
+            return
+        }
         let original = pendingText
         let context = recentSegmentContext.isEmpty ? nil : recentSegmentContext.joined(separator: "\n")
         segmentationDeadlineTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(650))
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.pendingChunks.first?.id == batchID else { return }
             self.segmentationTask?.cancel()
             self.finishPendingSegmentation(chunks, sentences: nil, original: original)
         }
@@ -145,6 +156,9 @@ extension LiveSessionViewModel {
     }
 
     private func finishPendingSegmentation(_ chunks: [PendingSpeechChunk], sentences: [String]?, original: String) {
+        // 超时兜底、清空或停止后，旧模型响应不可移走下一批字幕。
+        guard isSegmentingPending, !chunks.isEmpty, pendingChunks.count >= chunks.count,
+              pendingChunks.first?.id == chunks.first?.id else { return }
         segmentationDeadlineTask?.cancel()
         segmentationDeadlineTask = nil
         segmentationTask = nil
@@ -268,10 +282,14 @@ extension LiveSessionViewModel {
             source: Locale.Language(identifier: sourceIdentifier),
             target: Locale.Language(identifier: targetIdentifier)
         )
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.translationIDsInFlight.remove(segmentID) }
+        translationTasks[segmentID] = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            defer {
+                self.translationTasks.removeValue(forKey: segmentID)
+                self.translationIDsInFlight.remove(segmentID)
+            }
             let result = await self.translationService.translate(segment.originalText, for: pair)
+            guard !Task.isCancelled else { return }
             self.applyTranslation(result, to: segment, in: recordingID)
         }
     }
@@ -285,7 +303,7 @@ extension LiveSessionViewModel {
         if let index {
             segments[index].translatedText = text
             failedTranslationIDs.remove(segment.id)
-            if index == segments.count - 1, liveDisplayText.isEmpty {
+            if index == segments.count - 1, liveDisplayText.isEmpty, !isRecognitionPaused {
                 updateVisuals(original: segment.originalText, translated: text)
             }
         }
