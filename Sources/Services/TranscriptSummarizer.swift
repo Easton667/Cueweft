@@ -20,6 +20,13 @@ enum TranscriptSummaryError: LocalizedError {
     }
 }
 
+enum TranscriptSummaryProgress: Equatable {
+    case summarizing
+    case organizing(current: Int, total: Int)
+    case merging(current: Int, total: Int)
+    case finishing
+}
+
 @MainActor
 enum TranscriptSummarizer {
     // 以 UTF-8 字节数保守分段，为设备端模型的提示词和生成结果留出空间。
@@ -29,7 +36,7 @@ enum TranscriptSummarizer {
     static func summarize(
         _ session: TranscriptSession,
         using provider: any TextAIProviding,
-        onProgress: (String) -> Void
+        onProgress: (TranscriptSummaryProgress) -> Void
     ) async throws -> String {
         let blocks = session.segments.compactMap { segment -> String? in
             let original = segment.originalText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -47,8 +54,9 @@ enum TranscriptSummarizer {
         while chunks.count > 1 {
             var partials: [String] = []
             for (index, chunk) in chunks.enumerated() {
-                let phase = isMerging ? "正在分组合并" : "正在整理字幕"
-                onProgress("\(phase)（\(index + 1)/\(chunks.count)）…")
+                onProgress(isMerging
+                    ? .merging(current: index + 1, total: chunks.count)
+                    : .organizing(current: index + 1, total: chunks.count))
                 let brief = try await request(
                     chunk,
                     instruction: "生成用于后续合并的简短纪要，限 160 字或 80 个英文单词，保留关键事实和决定。",
@@ -75,7 +83,7 @@ enum TranscriptSummarizer {
             isMerging = true
         }
 
-        onProgress(isMerging ? "正在合并为完整摘要…" : "正在生成摘要…")
+        onProgress(isMerging ? .finishing : .summarizing)
         return try await request(
             chunks[0],
             instruction: isMerging

@@ -57,7 +57,7 @@ final class AIService: ObservableObject {
 
     func summarize(
         session: TranscriptSession,
-        onProgress: (String) -> Void = { _ in }
+        onProgress: (TranscriptSummaryProgress) -> Void = { _ in }
     ) async throws -> String {
         guard let provider = availableProvider() else { throw TranscriptSummaryError.engineUnavailable }
         return try await TranscriptSummarizer.summarize(session, using: provider, onProgress: onProgress)

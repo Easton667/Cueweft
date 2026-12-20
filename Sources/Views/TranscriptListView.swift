@@ -202,7 +202,7 @@ private struct TranscriptDetailView: View {
     @EnvironmentObject private var settings: SettingsStore
 
     private let initialSession: TranscriptSession
-    @State private var summaryProgress: String?
+    @State private var summaryProgress: TranscriptSummaryProgress?
     @State private var summaryError: String?
     @State private var revealSummary = false
     @State private var summaryTextRequest: TextSelectionRequest?
@@ -257,16 +257,8 @@ private struct TranscriptDetailView: View {
                 proxy.scrollTo("history-summary", anchor: .top)
             }
         }
-        .overlay(alignment: .bottom) {
-            if let summaryProgress {
-                ProgressView(summaryProgress)
-                    .font(.footnote)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.bottom, 12)
-                    .allowsHitTesting(false)
-            }
+        .overlay(alignment: .top) {
+            SummaryProgressBanner(progress: summaryProgress)
         }
         // 与实时字幕页一致：用系统背景色作底，气泡的 secondary 底色和描边才清晰
         .background(Color(.systemBackground))
@@ -325,11 +317,7 @@ private struct TranscriptDetailView: View {
         Button {
             summarize()
         } label: {
-            if summaryProgress != nil {
-                ProgressView()
-            } else {
-                Image(systemName: "sparkles")
-            }
+            Image(systemName: "sparkles")
         }
         .disabled(summaryProgress != nil)
         .accessibilityLabel("生成 AI 摘要")
@@ -338,7 +326,7 @@ private struct TranscriptDetailView: View {
     private func summarize() {
         guard summaryProgress == nil else { return }
         let snapshot = session
-        summaryProgress = "正在准备摘要…"
+        summaryProgress = .summarizing
         Task {
             defer { summaryProgress = nil }
             do {
