@@ -55,12 +55,7 @@ struct LiveCaptionsView: View {
                 resetScrollLockPresentation()
             }
             .sheet(item: $liveTextSelection) { TextSelectionSheet(request: $0) }
-            .sheet(item: $wordLookupRequest) { request in
-                WordLookupCard(request: request)
-                    .presentationDetents([.height(300), .medium])
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(28)
-            }
+            .wordLookupSheet($wordLookupRequest)
         }
     }
 

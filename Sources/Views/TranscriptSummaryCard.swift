@@ -4,7 +4,8 @@ import SwiftUI
 struct TranscriptSummaryCard: View {
     let summary: String
     let onSelectText: () -> Void
-    let onTranslate: (String) -> Void
+    let onTranslateSummary: () -> Void
+    let onWordTap: (_ word: String, _ sentence: String) -> Void
 
     var body: some View {
         let paragraphs = summary.components(separatedBy: .newlines)
@@ -18,9 +19,7 @@ struct TranscriptSummaryCard: View {
                     .foregroundStyle(Color.accentColor)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                Button {
-                    onTranslate(summary)
-                } label: {
+                Button(action: onTranslateSummary) {
                     Label("查看翻译", systemImage: "translate")
                         .font(.subheadline)
                 }
@@ -28,7 +27,7 @@ struct TranscriptSummaryCard: View {
             }
 
             if let lead = paragraphs.first {
-                WordFlowText(text: lead, font: .headline, onWordTap: onTranslate)
+                WordFlowText(text: lead, font: .headline, onWordTap: onWordTap)
                     .onLongPressGesture(perform: onSelectText)
             }
 
@@ -36,7 +35,7 @@ struct TranscriptSummaryCard: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(paragraphs.dropFirst().enumerated()), id: \.offset) { _, paragraph in
-                        WordFlowText(text: paragraph, onWordTap: onTranslate)
+                        WordFlowText(text: paragraph, onWordTap: onWordTap)
                             .onLongPressGesture(perform: onSelectText)
                     }
                 }

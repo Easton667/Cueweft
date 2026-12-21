@@ -223,22 +223,9 @@ private struct TranscriptDetailView: View {
                 let snapshot = session
                 LazyVStack(spacing: 0) {
                     if let summary = snapshot.summary {
-                        let pair = TranslationLanguagePair(
-                            source: Locale.Language(identifier: snapshot.sourceLanguageIdentifier),
-                            target: Locale.Language(identifier: snapshot.targetLanguageIdentifier)
-                        )
-                        TranscriptSummaryCard(summary: summary) {
-                            summaryTextRequest = TextSelectionRequest(title: "选择摘要文本", text: summary, languagePair: pair)
-                        } onTranslate: { text in
-                            summaryTextRequest = TextSelectionRequest(
-                                title: text == summary ? "摘要翻译" : "选词翻译",
-                                text: text,
-                                languagePair: pair,
-                                translatesOnOpen: true
-                            )
-                        }
-                        .id("history-summary")
-                        .transition(.blurReplace)
+                        summaryCard(summary, in: snapshot)
+                            .id("history-summary")
+                            .transition(.blurReplace)
                     }
                     ForEach(snapshot.segments.enumerated(), id: \.element.id) { index, segment in
                         let previousSpeaker = index > 0 ? snapshot.segments[index - 1].speaker : nil
@@ -265,12 +252,7 @@ private struct TranscriptDetailView: View {
         .navigationTitle("会话详情")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $summaryTextRequest) { TextSelectionSheet(request: $0) }
-        .sheet(item: $wordLookupRequest) { request in
-            WordLookupCard(request: request)
-                .presentationDetents([.height(300), .medium])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
-        }
+        .wordLookupSheet($wordLookupRequest)
         .alert("摘要未生成", isPresented: Binding(
             get: { summaryError != nil },
             set: { if !$0 { summaryError = nil } }
@@ -289,6 +271,27 @@ private struct TranscriptDetailView: View {
         }
     }
 
+    private func summaryCard(_ text: String, in session: TranscriptSession) -> some View {
+        TranscriptSummaryCard(
+            summary: text,
+            onSelectText: {
+                summaryTextRequest = TextSelectionRequest(title: "选择摘要文本", text: text)
+            },
+            onTranslateSummary: {
+                let pair = TranslationLanguagePair(
+                    source: Locale.Language(identifier: session.sourceLanguageIdentifier),
+                    target: Locale.Language(identifier: session.targetLanguageIdentifier)
+                )
+                summaryTextRequest = TextSelectionRequest(title: "摘要翻译", text: text, languagePair: pair)
+            },
+            onWordTap: lookupWord
+        )
+    }
+
+    private func lookupWord(_ word: String, in sentence: String) {
+        wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
+    }
+
     private func historySpeakerName(for speaker: CaptionSpeaker?, in session: TranscriptSession) -> String? {
         guard settings.speakerNameRecognitionEnabled, let speaker else { return nil }
         return session.speakerNames?[speaker.number]
@@ -303,9 +306,7 @@ private struct TranscriptDetailView: View {
         CaptionSegmentRow(
             segment: segment,
             onPolishRequest: { polish(segment) },
-            onWordTap: { word, sentence in
-                wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
-            },
+            onWordTap: lookupWord,
             speaker: segment.speaker
         )
         .captionRow(speaker: segment.speaker, name: name, after: previousSpeaker, hasPrevious: hasPrevious)

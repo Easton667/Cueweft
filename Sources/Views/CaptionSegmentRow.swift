@@ -43,18 +43,13 @@ struct CaptionSegmentRow: View {
     var body: some View {
         // 原文保持清晰，只有译文区域负责异步过渡。
         VStack(alignment: .leading, spacing: 6) {
-            WordFlowText(
-                text: segment.originalText,
-                onWordTap: { word in
-                    onWordTap?(word, segment.originalText)
+            WordFlowText(text: segment.originalText, onWordTap: onWordTap)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .captionAccentLine(accentLineColor, isVisible: !showsTranslation)
+                .contentShape(Rectangle())
+                .onLongPressGesture {
+                    textSelectionRequest = TextSelectionRequest(title: "选择原文", text: segment.originalText)
                 }
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .captionAccentLine(accentLineColor, isVisible: !showsTranslation)
-            .contentShape(Rectangle())
-            .onLongPressGesture {
-                textSelectionRequest = TextSelectionRequest(title: "选择原文", text: segment.originalText)
-            }
 
             if showsTranslation {
                 translationContent

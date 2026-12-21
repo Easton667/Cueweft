@@ -2,7 +2,7 @@ import NaturalLanguage
 import SwiftUI
 import UIKit
 
-/// 把句子拆成可点击单词的文本视图：单击查词，横向滑动可选中一组单词并翻译
+/// 点词和横向划词共用同一入口，并把当前句子或摘要段落一起传给查词服务。
 struct WordFlowText: View {
     // 缓存当前气泡的原文分词，点按、划词和译文返回时复用。
     @State private var tokens = TokenCache()
@@ -22,7 +22,7 @@ struct WordFlowText: View {
 
     let text: String
     var font: Font = .body
-    var onWordTap: (String) -> Void
+    let onWordTap: ((_ word: String, _ sentence: String) -> Void)?
 
     @State private var wordFrames: [Int: CGRect] = [:]
     @State private var selection: ClosedRange<Int>?
@@ -51,7 +51,7 @@ struct WordFlowText: View {
                                 )
                             }
                         )
-                        .onTapGesture { onWordTap(word) }
+                        .onTapGesture { onWordTap?(word, text) }
                 } else {
                     Text(piece.text)
                 }
@@ -95,7 +95,7 @@ struct WordFlowText: View {
               let last = pieces.lastIndex(where: { $0.wordIndex == range.upperBound }) else { return }
         let phrase = pieces[first...last].map(\.text).joined()
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !phrase.isEmpty { onWordTap(phrase) }
+        if !phrase.isEmpty { onWordTap?(phrase, text) }
     }
 
     private func resetSelection() {

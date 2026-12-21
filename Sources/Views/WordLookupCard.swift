@@ -7,6 +7,17 @@ struct WordLookupRequest: Identifiable {
     let sentence: String
 }
 
+extension View {
+    func wordLookupSheet(_ request: Binding<WordLookupRequest?>) -> some View {
+        sheet(item: request) { item in
+            WordLookupCard(request: item)
+                .presentationDetents([.height(300), .medium])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(28)
+        }
+    }
+}
+
 /// 单词释义小卡片：查询中 → 释义 / 失败提示
 struct WordLookupCard: View {
     let request: WordLookupRequest

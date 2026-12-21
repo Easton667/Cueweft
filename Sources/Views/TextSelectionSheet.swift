@@ -7,7 +7,6 @@ struct TextSelectionRequest: Identifiable {
     let title: String
     let text: String
     var languagePair: TranslationLanguagePair? = nil
-    var translatesOnOpen = false
 }
 
 struct TextSelectionSheet: View {
@@ -16,24 +15,23 @@ struct TextSelectionSheet: View {
     let onPolish: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
-    @State private var selection = ""
-    @State private var translation: TranslationRequest?
+    @State private var translation: String?
+    @State private var translationFailed = false
+    @State private var attempt = 0
 
     init(request: TextSelectionRequest, polishTitle: String = "AI 润色译文", onPolish: (() -> Void)? = nil) {
         self.request = request
         self.polishTitle = polishTitle
         self.onPolish = onPolish
-        _translation = State(initialValue: request.translatesOnOpen ? TranslationRequest(text: request.text) : nil)
     }
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                SelectableTextArea(text: request.text, selection: $selection)
-                if let pair = request.languagePair, let translation {
+                SelectableTextArea(text: request.text)
+                if let pair = request.languagePair {
                     Divider()
-                    SelectionTranslationPreview(text: translation.text, pair: pair)
-                        .id(translation.id)
+                    fullTranslation(for: pair)
                         .frame(maxHeight: 220)
                 }
             }
@@ -41,14 +39,6 @@ struct TextSelectionSheet: View {
             .navigationTitle(request.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if request.languagePair != nil {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("翻译选中文字") {
-                            translation = TranslationRequest(text: selection)
-                        }
-                        .disabled(selection.isEmpty)
-                    }
-                }
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button("拷贝全文", systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = request.text
@@ -68,31 +58,18 @@ struct TextSelectionSheet: View {
         }
     }
 
-    private struct TranslationRequest {
-        let id = UUID()
-        let text: String
-    }
-}
-
-private struct SelectionTranslationPreview: View {
-    let text: String
-    let pair: TranslationLanguagePair
-
-    @State private var result: String?
-    @State private var failed = false
-    @State private var attempt = 0
-
-    var body: some View {
+    /// 仅供“查看翻译”使用，按会话记录的语言对翻译完整摘要。
+    private func fullTranslation(for pair: TranslationLanguagePair) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("译文").font(.headline)
-            if let result {
-                SelectableTextArea(text: result, selection: .constant(""))
-            } else if failed {
+            if let translation {
+                SelectableTextArea(text: translation)
+            } else if translationFailed {
                 Text("译文未生成，请检查语言包或语言对。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("重试") {
-                    failed = false
+                    translationFailed = false
                     attempt += 1
                 }
             } else {
@@ -101,15 +78,15 @@ private struct SelectionTranslationPreview: View {
         }
         .translationTask(source: pair.source, target: pair.target) { session in
             do {
-                let translated = try await session.translate(text).targetText
+                let translated = try await session.translate(request.text).targetText
                 guard !Task.isCancelled else { return }
                 if translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    failed = true
+                    translationFailed = true
                 } else {
-                    result = translated
+                    translation = translated
                 }
             } catch {
-                if !Task.isCancelled { failed = true }
+                if !Task.isCancelled { translationFailed = true }
             }
         }
         .id(attempt)
@@ -118,7 +95,6 @@ private struct SelectionTranslationPreview: View {
 
 private struct SelectableTextArea: UIViewRepresentable {
     let text: String
-    @Binding var selection: String
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
@@ -127,35 +103,10 @@ private struct SelectableTextArea: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.font = .preferredFont(forTextStyle: .body)
         view.backgroundColor = .clear
-        view.delegate = context.coordinator
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        context.coordinator.selection = $selection
         if view.text != text { view.text = text }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
-
-    final class Coordinator: NSObject, UITextViewDelegate {
-        var selection: Binding<String>
-
-        init(selection: Binding<String>) {
-            self.selection = selection
-        }
-
-        func textViewDidChangeSelection(_ textView: UITextView) {
-            let text = textView.text ?? ""
-            let selected = Range(textView.selectedRange, in: text).map { String(text[$0]) } ?? ""
-            let trimmed = selected.trimmingCharacters(in: .whitespacesAndNewlines)
-            Task { @MainActor [weak self, weak textView] in
-                guard let textView, textView.text == text else { return }
-                let current = Range(textView.selectedRange, in: text)
-                    .map { String(text[$0]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-                guard current == trimmed else { return }
-                self?.selection.wrappedValue = trimmed
-            }
-        }
     }
 }
