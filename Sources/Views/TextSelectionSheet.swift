@@ -1,12 +1,10 @@
 import SwiftUI
-import Translation
 import UIKit
 
 struct TextSelectionRequest: Identifiable {
     let id = UUID()
     let title: String
     let text: String
-    var languagePair: TranslationLanguagePair? = nil
 }
 
 struct TextSelectionSheet: View {
@@ -15,9 +13,6 @@ struct TextSelectionSheet: View {
     let onPolish: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
-    @State private var translation: String?
-    @State private var translationFailed = false
-    @State private var attempt = 0
 
     init(request: TextSelectionRequest, polishTitle: String = "AI 润色译文", onPolish: (() -> Void)? = nil) {
         self.request = request
@@ -27,86 +22,71 @@ struct TextSelectionSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                SelectableTextArea(text: request.text)
-                if let pair = request.languagePair {
-                    Divider()
-                    fullTranslation(for: pair)
-                        .frame(maxHeight: 220)
-                }
-            }
-            .padding()
-            .navigationTitle(request.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Button("拷贝全文", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = request.text
-                    }
-                    if let onPolish {
-                        Spacer()
-                        Button(polishTitle, systemImage: "sparkles") {
-                            dismiss()
-                            onPolish()
+            SelectableTextArea(text: request.text)
+                .padding()
+                .navigationTitle(request.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Button("拷贝全文", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = request.text
+                        }
+                        if let onPolish {
+                            Spacer()
+                            Button(polishTitle, systemImage: "sparkles") {
+                                dismiss()
+                                onPolish()
+                            }
                         }
                     }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                    }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
         }
-    }
-
-    /// 仅供“查看翻译”使用，按会话记录的语言对翻译完整摘要。
-    private func fullTranslation(for pair: TranslationLanguagePair) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("译文").font(.headline)
-            if let translation {
-                SelectableTextArea(text: translation)
-            } else if translationFailed {
-                Text("译文未生成，请检查语言包或语言对。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Button("重试") {
-                    translationFailed = false
-                    attempt += 1
-                }
-            } else {
-                ProgressView("正在翻译…")
-            }
-        }
-        .translationTask(source: pair.source, target: pair.target) { session in
-            do {
-                let translated = try await session.translate(request.text).targetText
-                guard !Task.isCancelled else { return }
-                if translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    translationFailed = true
-                } else {
-                    translation = translated
-                }
-            } catch {
-                if !Task.isCancelled { translationFailed = true }
-            }
-        }
-        .id(attempt)
     }
 }
 
-private struct SelectableTextArea: UIViewRepresentable {
+struct SelectableTextArea: UIViewRepresentable {
     let text: String
+    /// 摘要阅读页由外层统一滚动，选文页仍使用系统文本视图自身的滚动。
+    var inline = false
+    var secondary = false
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
         view.isEditable = false
         view.isSelectable = true
         view.adjustsFontForContentSizeCategory = true
-        view.font = .preferredFont(forTextStyle: .body)
+        if inline {
+            view.isScrollEnabled = false
+            view.textContainerInset = .zero
+            view.textContainer.lineFragmentPadding = 0
+        } else {
+            view.font = .preferredFont(forTextStyle: .body)
+        }
         view.backgroundColor = .clear
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        if view.text != text { view.text = text }
+        guard inline else {
+            if view.text != text { view.text = text }
+            return
+        }
+        let font = UIFont.preferredFont(forTextStyle: secondary ? .subheadline : .body)
+        let color: UIColor = secondary ? .secondaryLabel : .label
+        guard view.text != text || view.font != font || view.textColor != color else { return }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 5
+        view.attributedText = NSAttributedString(string: text, attributes: [
+            .font: font, .foregroundColor: color, .paragraphStyle: paragraph
+        ])
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard inline, let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(size.height))
     }
 }

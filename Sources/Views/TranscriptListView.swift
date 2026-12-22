@@ -206,6 +206,7 @@ private struct TranscriptDetailView: View {
     @State private var summaryError: String?
     @State private var revealSummary = false
     @State private var summaryTextRequest: TextSelectionRequest?
+    @State private var translationRequest: SummaryTranslationSheet.Request?
     /// 单词释义弹窗
     @State private var wordLookupRequest: WordLookupRequest?
 
@@ -252,6 +253,7 @@ private struct TranscriptDetailView: View {
         .navigationTitle("会话详情")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $summaryTextRequest) { TextSelectionSheet(request: $0) }
+        .sheet(item: $translationRequest) { SummaryTranslationSheet(request: $0) }
         .wordLookupSheet($wordLookupRequest)
         .alert("摘要未生成", isPresented: Binding(
             get: { summaryError != nil },
@@ -278,11 +280,11 @@ private struct TranscriptDetailView: View {
                 summaryTextRequest = TextSelectionRequest(title: "选择摘要文本", text: text)
             },
             onTranslateSummary: {
-                let pair = TranslationLanguagePair(
-                    source: Locale.Language(identifier: session.sourceLanguageIdentifier),
-                    target: Locale.Language(identifier: session.targetLanguageIdentifier)
+                translationRequest = SummaryTranslationSheet.Request(
+                    text: text,
+                    source: LanguageOption.option(for: session.sourceLanguageIdentifier),
+                    target: LanguageOption.option(for: session.targetLanguageIdentifier)
                 )
-                summaryTextRequest = TextSelectionRequest(title: "摘要翻译", text: text, languagePair: pair)
             },
             onWordTap: lookupWord
         )
