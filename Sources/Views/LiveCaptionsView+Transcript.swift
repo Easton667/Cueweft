@@ -81,36 +81,34 @@ extension LiveCaptionsView {
 
     private var transcriptContent: some View {
         let segments = viewModel.segments
-        let showsLiveBubble = viewModel.hasLivePreview
-            || viewModel.state == .listening
-            || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast)
+        let drafts = viewModel.preview.drafts
+        let count = segments.count + drafts.count
+        let showPlaceholder = !viewModel.hasLivePreview && (viewModel.state == .listening
+            || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast))
         return VStack(spacing: 0) {
+            // 字幕按时间顺序追加。预览转定稿时沿用同一位置，清空或换场才重置行身份。
             LazyVStack(spacing: 0) {
-                ForEach(segments.enumerated(), id: \.element.id) { index, segment in
-                    let previousSpeaker = index > 0 ? transcriptSpeaker(for: segments[index - 1]) : nil
-                    committedCaptionRow(segment, after: previousSpeaker, hasPrevious: index > 0)
+                ForEach(0..<count, id: \.self) { index in
+                    captionRow(at: index, segments: segments, drafts: drafts)
                 }
             }
+            .id(viewModel.captionListID)
 
-            // 实时气泡和底部锚点保持在惰性列表外，换行时立即参与布局。
-            if showsLiveBubble {
-                LivePreviewRows(
-                    preview: viewModel.preview,
-                    previousSpeaker: segments.last.flatMap { transcriptSpeaker(for: $0) },
-                    hasPrevious: !segments.isEmpty,
-                    speaker: settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeaker : nil,
-                    names: settings.speakerNameRecognitionEnabled ? viewModel.speakerNames : [:],
-                    placeholder: viewModel.livePlaceholderText,
-                    showsTranslation: settings.realtimeTranslationEnabled,
-                    listening: viewModel.state == .listening && !viewModel.isRecognitionPaused,
-                    liveTextSelection: $liveTextSelection
-                )
-                // 前文移入定稿列表后，剩余预览不能继承上一句同位置的出字状态。
-                .id("live-preview-" + (segments.last?.id.uuidString ?? "initial"))
-                .transition(.identity)
+            if showPlaceholder {
+                Text(viewModel.livePlaceholderText)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .captionBubbleStyle()
+                    .captionRow(speaker: nil, name: nil,
+                                after: segments.last.flatMap { transcriptSpeaker(for: $0) },
+                                hasPrevious: !segments.isEmpty)
+                    .transition(.identity)
             }
 
-            Color.clear.frame(height: segments.isEmpty && !showsLiveBubble ? 13 : 23)
+            Color.clear.frame(height: count == 0 && !showPlaceholder ? 13 : 23)
                 .id(Self.transcriptBottom)
         }
         .padding(.top, 12)
@@ -129,7 +127,7 @@ extension LiveCaptionsView {
         }
     }
 
-    private func transcriptSpeaker(for segment: CaptionSegment) -> CaptionSpeaker? {
+    private func transcriptSpeaker(for segment: LiveCaptionSegment) -> CaptionSpeaker? {
         guard settings.speakerDiarizationExperiment else { return nil }
         return segment.speaker ?? speakerDiarization.speaker(
             for: segment.startTime, duration: segment.duration ?? 0
@@ -141,27 +139,38 @@ extension LiveCaptionsView {
         return viewModel.speakerNames[speaker.number]
     }
 
-    private func committedCaptionRow(
-        _ segment: CaptionSegment,
-        after previousSpeaker: CaptionSpeaker?,
-        hasPrevious: Bool
-    ) -> some View {
-        let speaker = transcriptSpeaker(for: segment)
+    private func captionRow(at index: Int, segments: [LiveCaptionSegment], drafts: [CaptionDraft]) -> some View {
+        let segment = index < segments.count ? segments[index] : nil
+        let currentSpeaker = settings.speakerDiarizationExperiment ? speakerDiarization.currentSpeaker : nil
+        let speaker = segment.map { transcriptSpeaker(for: $0) } ?? currentSpeaker
+        let previousSpeaker: CaptionSpeaker?
+        if index == 0 {
+            previousSpeaker = nil
+        } else if index <= segments.count {
+            previousSpeaker = transcriptSpeaker(for: segments[index - 1])
+        } else {
+            previousSpeaker = currentSpeaker
+        }
+        let source: CaptionSegmentRow.Source
+        if let segment {
+            source = .live(segment)
+        } else {
+            let draftIndex = index - segments.count
+            let showHint = draftIndex == drafts.count - 1 && viewModel.state == .listening && !viewModel.isRecognitionPaused
+            source = .preview(drafts[draftIndex], showHint: showHint)
+        }
         return CaptionSegmentRow(
-            segment: segment,
-            translationStart: viewModel.translationStarts[segment.id],
+            source: source,
             showsTranslation: settings.realtimeTranslationEnabled,
-            isTranslationPending: viewModel.translationIDsInFlight.contains(segment.id),
-            showTranslationFailure: viewModel.failedTranslationIDs.contains(segment.id),
-            onRetryTranslation: { viewModel.retryTranslation(for: segment) },
-            onPolishRequest: { polish(segment) },
+            onRetryTranslation: { if let segment { viewModel.retryTranslation(for: segment) } },
+            onPolishRequest: { if let segment { polish(segment.snapshot) } },
             onWordTap: { word, sentence in
+                guard segment != nil else { return }
                 wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
             },
             speaker: speaker
         )
-        .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: hasPrevious)
-        // 原文已在实时气泡中显示，定稿交接时保持不透明。ForEach 以字幕 ID 保持行身份。
+        .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: index > 0)
         .transition(.identity)
     }
 
@@ -171,95 +180,5 @@ extension LiveCaptionsView {
             guard let polished = await aiService.polish(segment: segment) else { return }
             viewModel.applyPolishedText(polished, to: segment.id, in: recordingID)
         }
-    }
-}
-
-private struct LivePreviewRows: View {
-    @ObservedObject var preview: LivePreviewState
-    let previousSpeaker: CaptionSpeaker?
-    let hasPrevious: Bool
-    let speaker: CaptionSpeaker?
-    let names: [Int: String]
-    let placeholder: String
-    let showsTranslation: Bool
-    let listening: Bool
-    @Binding var liveTextSelection: TextSelectionRequest?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let parts = preview.content.sentences
-        return VStack(spacing: 0) {
-            if parts.isEmpty {
-                liveBubble(text: nil, isLast: true, after: previousSpeaker, hasPrevious: hasPrevious)
-            } else {
-                ForEach(parts.enumerated(), id: \.offset) { index, text in
-                    liveBubble(
-                        text: text,
-                        isLast: index == parts.count - 1,
-                        after: index == 0 ? previousSpeaker : speaker,
-                        hasPrevious: hasPrevious || index > 0
-                    )
-                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                }
-            }
-        }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: parts.count)
-    }
-
-    /// 一个预览段对应一个气泡；临时分段只改变展示，定稿前仍保留原文。
-    private func liveBubble(
-        text: String?,
-        isLast: Bool,
-        after previousSpeaker: CaptionSpeaker?,
-        hasPrevious: Bool
-    ) -> some View {
-        let speaker = text == nil ? nil : self.speaker
-        let lineColor = CaptionSpeakerStyle.lineColor(for: speaker)
-        return VStack(alignment: .leading, spacing: 6) {
-            if let text {
-                LivePreviewCaption(text: text)
-                    .font(.body)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .captionAccentLine(lineColor, isVisible: !showsTranslation)
-            } else {
-                Text(placeholder)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-            }
-
-            if text != nil, isLast, showsTranslation, listening {
-                Text(preview.content.awaitingSegmentation ? "AI 整理分段中…" : "断句后生成译文")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .captionAccentLine(lineColor)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .captionBubbleStyle()
-        .onLongPressGesture {
-            guard let text else { return }
-            liveTextSelection = TextSelectionRequest(title: "选择实时字幕", text: text)
-        }
-        .captionRow(speaker: speaker, name: speaker.flatMap { names[$0.number] }, after: previousSpeaker, hasPrevious: hasPrevious)
-    }
-}
-
-private struct LivePreviewCaption: View {
-    let text: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var reveal: LiveCaptionReveal
-
-    init(text: String) {
-        self.text = text
-        // 前一句定稿后，后续已显示的预览保持清晰，新增部分才渐显。
-        _reveal = State(initialValue: LiveCaptionReveal(visibleText: text))
-    }
-
-    var body: some View {
-        LiveCaptionText(text: text, reveal: reveal)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .driveCaptionReveal($reveal, text: text, reduceMotion: reduceMotion)
     }
 }

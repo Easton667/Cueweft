@@ -22,6 +22,7 @@ struct WordFlowText: View {
 
     let text: String
     var font: Font = .body
+    var reveal: LiveCaptionReveal? = nil
     let onWordTap: ((_ word: String, _ sentence: String) -> Void)?
 
     @State private var wordFrames: [Int: CGRect] = [:]
@@ -35,7 +36,7 @@ struct WordFlowText: View {
         FlowLayout {
             ForEach(pieces.enumerated(), id: \.offset) { _, piece in
                 if let word = piece.word, let wordIndex = piece.wordIndex {
-                    Text(piece.text)
+                    pieceText(piece)
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(Color.accentColor.opacity(isSelected(wordIndex) ? 0.22 : 0))
@@ -53,7 +54,7 @@ struct WordFlowText: View {
                         )
                         .onTapGesture { onWordTap?(word, text) }
                 } else {
-                    Text(piece.text)
+                    pieceText(piece)
                 }
             }
         }
@@ -62,12 +63,27 @@ struct WordFlowText: View {
         .coordinateSpace(name: coordinateSpace)
         .onPreferenceChange(WordFramePreferenceKey.self) { wordFrames = $0 }
         .gesture(HorizontalWordPan(
-            canStartAt: { isOverWord($0) },
+            canStartAt: { onWordTap != nil && isOverWord($0) },
             onDrag: { start, location in updateSelection(from: start, to: location) },
             onEnd: { finishSelection(pieces: pieces) },
             onCancel: { resetSelection() }
         ))
         .onDisappear { resetSelection() }
+    }
+
+    // 用同一个 Text 测量词宽。模糊绘制只覆盖新增字形，不能改变换行或点击区域。
+    private func pieceText(_ piece: WordPiece) -> some View {
+        let part = reveal?.portion(piece.text, startingAt: piece.offset)
+        return Text(verbatim: piece.text)
+            .opacity(part == nil ? 1 : 0)
+            .overlay(alignment: .leading) {
+                if let part {
+                    LiveCaptionText(text: piece.text, reveal: part)
+                        .fixedSize()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 
     private func isSelected(_ index: Int) -> Bool {
@@ -214,6 +230,7 @@ private struct WordFramePreferenceKey: PreferenceKey {
 // MARK: - 分词
 
 private struct WordPiece {
+    var offset = 0
     var text: String
     var word: String?
     /// 单词序号（不含空格 / 标点），用于滑选范围
@@ -262,6 +279,11 @@ private enum WordTokenizer {
                     pieces.append(WordPiece(text: tail, word: nil, wordIndex: nil))
                 }
             }
+        }
+        var offset = 0
+        for index in pieces.indices {
+            pieces[index].offset = offset
+            offset += pieces[index].text.count
         }
         return pieces
     }

@@ -1,4 +1,4 @@
-import Combine
+import Observation
 import Foundation
 import NaturalLanguage
 
@@ -33,27 +33,41 @@ enum CaptionText {
     }
 }
 
-struct CaptionPreview {
-    let text: String
-    let sentences: [String]
-    var awaitingSegmentation: Bool
+/// 移出预览队列时保留最后一帧，不把旧行的原文先清成空串。
+@Observable
+final class CaptionDraft {
+    private(set) var text: String
+    var awaitingSegmentation = false
+    let appearedAt = ContinuousClock().now
 
-    init(text: String = "", awaitingSegmentation: Bool = false) {
-        self.awaitingSegmentation = awaitingSegmentation
-        self.text = text
-        self.sentences = CaptionText.sentences(in: text)
+    init(_ text: String) { self.text = text }
+
+    func update(_ text: String) {
+        if self.text != text { self.text = text }
     }
 }
 
-@MainActor
-final class LivePreviewState: ObservableObject {
-    @Published private(set) var content = CaptionPreview()
+/// 只有分句数量变化才更新列表结构。普通出字只通知对应草稿。
+@Observable
+final class LivePreviewState {
+    private(set) var text = ""
+    private(set) var drafts: [CaptionDraft] = []
 
     func update(_ text: String, awaitingSegmentation: Bool) {
-        if content.text != text {
-            content = CaptionPreview(text: text, awaitingSegmentation: awaitingSegmentation)
-        } else if content.awaitingSegmentation != awaitingSegmentation {
-            content.awaitingSegmentation = awaitingSegmentation
+        if self.text != text {
+            self.text = text
+            let parts = CaptionText.sentences(in: text)
+            if drafts.count > parts.count { drafts.removeLast(drafts.count - parts.count) }
+            for (index, part) in parts.enumerated() {
+                if index < drafts.count {
+                    drafts[index].update(part)
+                } else {
+                    drafts.append(CaptionDraft(part))
+                }
+            }
+        }
+        if let last = drafts.last, last.awaitingSegmentation != awaitingSegmentation {
+            last.awaitingSegmentation = awaitingSegmentation
         }
     }
 }

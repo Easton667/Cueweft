@@ -21,17 +21,17 @@ final class LiveSessionViewModel: ObservableObject {
             refreshIdleTimer()
         }
     }
-    @Published var segments: [CaptionSegment] = []
-    /// 译文生成失败的片段（用于显示提示与重试按钮）
-    @Published var failedTranslationIDs: Set<UUID> = []
-    @Published var translationIDsInFlight: Set<UUID> = []
+    @Published var segments: [LiveCaptionSegment] = []
+    @Published private(set) var captionListID = UUID()
+    func clearCaptionRows() {
+        segments.removeAll()
+        captionListID = UUID()
+    }
+
     @Published private(set) var translationRevision = 0
     var translationTasks: [UUID: Task<Void, Never>] = [:]
-    // 缓存命中时译文可能早于气泡首帧返回。时间仅用于实时显示，不写入历史。
-    var translationStarts = CaptionTranslationStarts()
-    /// 高频出字只通知实时气泡。页面仅需知道预览何时出现或清空。
     let preview = LivePreviewState()
-    @Published private(set) var hasLivePreview = false
+    var hasLivePreview: Bool { !preview.drafts.isEmpty }
     var livePartialText = "" {
         didSet { if oldValue != livePartialText { refreshPreviewText() } }
     }
@@ -42,13 +42,11 @@ final class LiveSessionViewModel: ObservableObject {
     /// 中性提示（例如已停止识别但系统共享仍在录制）
     @Published var infoMessage: String?
 
-    var liveDisplayText: String { preview.content.text }
+    var liveDisplayText: String { preview.text }
 
     private func refreshPreviewText() {
         let text = CaptionText.join([pendingText, livePartialText])
         preview.update(text, awaitingSegmentation: !pendingText.isEmpty)
-        let hasText = !text.isEmpty
-        if hasLivePreview != hasText { hasLivePreview = hasText }
     }
 
     /// 实时气泡占位文案：区分暂停、等待共享音频与正常聆听，便于确认通道是否接上
@@ -121,7 +119,7 @@ final class LiveSessionViewModel: ObservableObject {
 
     // 录制时固定语言对，尾句译文完成后才切到下一次录制的设置。
     var recordingLanguagePair: TranslationLanguagePair? {
-        guard state == .listening || microphoneStartTask != nil || !translationIDsInFlight.isEmpty,
+        guard state == .listening || microphoneStartTask != nil || !translationTasks.isEmpty,
               !sourceIdentifier.isEmpty, !targetIdentifier.isEmpty else { return nil }
         return TranslationLanguagePair(
             source: Locale.Language(identifier: sourceIdentifier),
@@ -343,12 +341,9 @@ final class LiveSessionViewModel: ObservableObject {
         isRecognitionPaused = false
         resetExternalRecognitionRetry()
         resetAutomaticVisuals()
-        segments = []
-        failedTranslationIDs.removeAll()
+        clearCaptionRows()
         // 已归档的尾句仍可异步回填。这里只解除对上一场任务的跟踪。
         translationTasks.removeAll()
-        translationStarts = CaptionTranslationStarts()
-        translationIDsInFlight.removeAll()
         resetPartialPreview()
         resetPendingBuffer()
         startNewSessionContext()

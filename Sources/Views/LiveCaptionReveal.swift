@@ -1,17 +1,5 @@
 import SwiftUI
 
-/// 只保留仍在渐显的到达时刻。滚回旧行时不重新播放。
-struct CaptionTranslationStarts {
-    private var times: [UUID: ContinuousClock.Instant] = [:]
-
-    subscript(_ id: UUID) -> ContinuousClock.Instant? { times[id] }
-
-    mutating func record(_ id: UUID, at now: ContinuousClock.Instant = ContinuousClock().now) {
-        times = times.filter { $0.value.duration(to: now) < LiveCaptionReveal.maximumDuration }
-        times[id] = now
-    }
-}
-
 /// 每批新文字有独立的出现时间，已经显示的前缀保持清晰。
 struct LiveCaptionReveal {
     struct Batch {
@@ -51,6 +39,19 @@ struct LiveCaptionReveal {
         batches.removeAll()
     }
 
+    /// 逐词布局只为仍在显现的文字创建绘制任务，已完成的词保持静态。
+    func portion(_ word: String, startingAt offset: Int) -> LiveCaptionReveal? {
+        guard !batches.isEmpty else { return nil }
+        let span = offset..<(offset + word.count)
+        var local = LiveCaptionReveal(visibleText: word)
+        for batch in batches where span.overlaps(batch.range) {
+            let start = max(span.lowerBound, batch.range.lowerBound) - offset
+            let end = min(span.upperBound, batch.range.upperBound) - offset
+            local.batches.append(Batch(range: start..<end, start: batch.start))
+        }
+        return local.batches.isEmpty ? nil : local
+    }
+
     mutating func update(_ value: String, at now: ContinuousClock.Instant) {
         guard value != text else { return }
         let common = zip(text, value).prefix { $0.0 == $0.1 }.count
@@ -87,7 +88,7 @@ extension View {
     /// 由稳定的行或页面驱动，滚回已有字幕时直接显示完整内容。
     func driveCaptionReveal(
         _ reveal: Binding<LiveCaptionReveal>, text: String, reduceMotion: Bool,
-        startedAt: ContinuousClock.Instant? = nil
+        startedAt: ContinuousClock.Instant? = nil, animateEdits: Bool = true
     ) -> some View {
         let deadline = reveal.wrappedValue.deadline
         return self
@@ -100,7 +101,7 @@ extension View {
                 }
             }
             .onChange(of: text) { _, value in
-                if reduceMotion {
+                if reduceMotion || !animateEdits {
                     reveal.wrappedValue.showImmediately(value)
                 } else {
                     reveal.wrappedValue.update(value, at: startedAt ?? ContinuousClock().now)

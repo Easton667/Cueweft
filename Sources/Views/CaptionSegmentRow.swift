@@ -2,57 +2,61 @@ import SwiftUI
 
 /// 单条字幕行：原文 + 译文（长按可拷贝 / AI 润色）
 struct CaptionSegmentRow: View {
-    let segment: CaptionSegment
-    let translationStart: ContinuousClock.Instant?
-    let showsTranslation: Bool
-    let isTranslationPending: Bool
-    /// 译文生成失败时展示提示与重试按钮
-    var showTranslationFailure = false
-    /// 重试翻译回调
-    var onRetryTranslation: (() -> Void)? = nil
-    /// 可选的 AI 润色回调；为 nil 时不显示润色按钮
-    var onPolishRequest: (() -> Void)? = nil
-    /// 单击原文单词时回调（单词, 所在句子）
-    var onWordTap: ((_ word: String, _ sentence: String) -> Void)? = nil
-    let speaker: CaptionSpeaker?
+    enum Source {
+        case preview(CaptionDraft, showHint: Bool)
+        case live(LiveCaptionSegment)
+        case history(CaptionSegment)
+
+        @MainActor var original: String {
+            switch self {
+            case let .preview(draft, _): return draft.text
+            case let .live(segment): return segment.originalText
+            case let .history(segment): return segment.originalText
+            }
+        }
+
+        var draft: CaptionDraft? {
+            if case let .preview(value, _) = self { return value }
+            return nil
+        }
+
+        @MainActor var translation: CaptionTranslationContent {
+            switch self {
+            case let .preview(_, showHint):
+                return CaptionTranslationContent(status: showHint ? .pending : .idle)
+            case let .live(segment):
+                return segment.translation.content
+            case let .history(segment):
+                return CaptionTranslationContent(translated: segment.translatedText, polished: segment.polishedText)
+            }
+        }
+    }
+
+    let source: Source
+    var showsTranslation = true
+    var onRetryTranslation: (() -> Void)?
+    var onPolishRequest: (() -> Void)?
+    var onWordTap: ((_ word: String, _ sentence: String) -> Void)?
+    var speaker: CaptionSpeaker?
 
     @State private var textSelectionRequest: TextSelectionRequest?
 
-    init(
-        segment: CaptionSegment,
-        translationStart: ContinuousClock.Instant? = nil,
-        showsTranslation: Bool = true,
-        isTranslationPending: Bool = false,
-        showTranslationFailure: Bool = false,
-        onRetryTranslation: (() -> Void)? = nil,
-        onPolishRequest: (() -> Void)? = nil,
-        onWordTap: ((_ word: String, _ sentence: String) -> Void)? = nil,
-        speaker: CaptionSpeaker? = nil
-    ) {
-        self.segment = segment
-        self.translationStart = translationStart
-        self.showsTranslation = showsTranslation
-        self.isTranslationPending = isTranslationPending
-        self.showTranslationFailure = showTranslationFailure
-        self.onRetryTranslation = onRetryTranslation
-        self.onPolishRequest = onPolishRequest
-        self.onWordTap = onWordTap
-        self.speaker = speaker
-    }
-
     var body: some View {
-        // 原文保持清晰，只有译文区域负责异步过渡。
+        let original = source.original
+        let accent = CaptionSpeakerStyle.lineColor(for: speaker)
         VStack(alignment: .leading, spacing: 6) {
-            WordFlowText(text: segment.originalText, onWordTap: onWordTap)
+            CaptionOriginalLine(text: original, draft: source.draft, onWordTap: source.draft == nil ? onWordTap : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .captionAccentLine(accentLineColor, isVisible: !showsTranslation)
+                .captionAccentLine(accent, isVisible: !showsTranslation)
                 .contentShape(Rectangle())
                 .onLongPressGesture {
-                    textSelectionRequest = TextSelectionRequest(title: "选择原文", text: segment.originalText)
+                    let title = source.draft != nil ? "选择实时字幕" : "选择原文"
+                    textSelectionRequest = TextSelectionRequest(title: title, text: original)
                 }
-
             if showsTranslation {
-                translationContent
+                CaptionTranslationSection(source: source, accent: accent, retry: onRetryTranslation) { translation in
+                    textSelectionRequest = TextSelectionRequest(title: "选择译文", text: translation)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,51 +65,82 @@ struct CaptionSegmentRow: View {
         .captionBubbleStyle()
         .transaction { $0.animation = nil }
         .sheet(item: $textSelectionRequest) { request in
+            let translation = source.translation
             TextSelectionSheet(
                 request: request,
-                polishTitle: segment.polishedText == nil ? "AI 润色译文" : "重新润色",
-                onPolish: showsTranslation && segment.displayTranslatedText != nil ? onPolishRequest : nil
+                polishTitle: translation.polished == nil ? "AI 润色译文" : "重新润色",
+                onPolish: showsTranslation && translation.text != nil ? onPolishRequest : nil
             )
         }
     }
+}
 
-    private var accentLineColor: Color {
-        CaptionSpeakerStyle.lineColor(for: speaker)
+/// 原文从预览到定稿共用逐词排版，译文回填不改变它的内容或字形位置。
+private struct CaptionOriginalLine: View {
+    let text: String
+    let live: Bool
+    let onWordTap: ((String, String) -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var reveal: LiveCaptionReveal
+
+    init(text: String, draft: CaptionDraft?, onWordTap: ((String, String) -> Void)?) {
+        self.text = text
+        self.live = draft != nil
+        self.onWordTap = onWordTap
+        _reveal = State(initialValue: LiveCaptionReveal(visibleText: text, startedAt: draft?.appearedAt))
     }
 
-    @ViewBuilder
-    private var translationContent: some View {
-        let translation = segment.displayTranslatedText
-        if translation != nil || isTranslationPending {
-            // 等待和回填始终占用同一行，原文和气泡不参与译文的动效。
+    var body: some View {
+        var frame = reveal
+        if live && !reduceMotion { frame.update(text, at: ContinuousClock().now) }
+        let animated = !reduceMotion && text == frame.text && !frame.batches.isEmpty
+        return WordFlowText(text: text, reveal: animated ? frame : nil, onWordTap: onWordTap)
+            .driveCaptionReveal($reveal, text: text, reduceMotion: reduceMotion, animateEdits: live)
+    }
+}
+
+/// SwiftUI 在这个子视图内跟踪译文，避免译文抵达时刷新整张气泡。
+private struct CaptionTranslationSection: View {
+    let source: CaptionSegmentRow.Source
+    let accent: Color
+    let retry: (() -> Void)?
+    let select: (String) -> Void
+
+    var body: some View {
+        let value = source.translation
+        if value.text != nil || value.status == .pending {
             CaptionTranslationLine(
-                text: translation ?? "",
-                polished: segment.polishedText != nil,
-                startedAt: translationStart
+                text: value.text ?? "",
+                polished: value.polished != nil,
+                startedAt: value.startedAt
             )
-            .captionAccentLine(accentLineColor)
-            .accessibilityHidden(translation == nil)
+            .overlay(alignment: .leading) {
+                if case let .preview(draft, true) = source {
+                    Text(draft.awaitingSegmentation ? "AI 整理分段中…" : "断句后生成译文")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .transition(.identity)
+                }
+            }
+            .captionAccentLine(accent)
+            .accessibilityHidden(value.text == nil && source.draft == nil)
             .contentShape(Rectangle())
             .onLongPressGesture {
-                guard let translation else { return }
-                textSelectionRequest = TextSelectionRequest(title: "选择译文", text: translation)
+                if let text = value.text { select(text) }
             }
-        } else if showTranslationFailure {
+        } else if value.status == .failed {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.circle.fill")
                 Text("译文未生成")
-                Button {
-                    onRetryTranslation?()
-                } label: {
-                    Text("重试")
-                        .fontWeight(.medium)
-                        .foregroundStyle(Color.accentColor)
-                }
-                .buttonStyle(.plain)
+                Button("重试") { retry?() }
+                    .fontWeight(.medium)
+                    .foregroundStyle(Color.accentColor)
+                    .buttonStyle(.plain)
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-            .captionAccentLine(accentLineColor)
+            .captionAccentLine(accent)
         }
     }
 }

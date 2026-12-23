@@ -7,14 +7,11 @@ extension LiveSessionViewModel {
         speechRecognizer.discardPreview()
         resetSpeakerNameAnalysis()
         resetPendingBuffer()
-        segments = []
-        failedTranslationIDs.removeAll()
+        clearCaptionRows()
         if state == .listening {
             for task in translationTasks.values { task.cancel() }
         }
         translationTasks.removeAll()
-        translationStarts = CaptionTranslationStarts()
-        translationIDsInFlight.removeAll()
         resetPartialPreview()
         // 识别器和说话人时间轴仍以本次录制开始为零点。
         if state == .listening { updateVisuals(original: livePlaceholderText, translated: nil) }
@@ -23,10 +20,7 @@ extension LiveSessionViewModel {
     /// AI 润色结果回填到对应字幕片段
     func applyPolishedText(_ text: String, to segmentID: UUID, in recordingID: UUID) {
         if sessionID == recordingID, let index = segments.lastIndex(where: { $0.id == segmentID }) {
-            if segments[index].displayTranslatedText != text {
-                translationStarts.record(segmentID)
-            }
-            segments[index].polishedText = text
+            segments[index].translation.polish(text)
         }
         transcriptStore.updateSegment(segmentID, in: recordingID) { $0.polishedText = text }
     }
@@ -201,16 +195,16 @@ extension LiveSessionViewModel {
     /// 一次断句只发布一次列表变化，浮窗直接显示最新内容。
     private func commitSentences(_ sentences: [String], from chunks: [PendingSpeechChunk]) {
         let timings = sentenceTimings(for: sentences, chunks: chunks)
-        var batch: [CaptionSegment] = []
+        var batch: [LiveCaptionSegment] = []
         for (sentence, timing) in zip(sentences, timings) {
             let text = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
             guard Self.containsSpeechContent(text) else { continue }
             let speaker = settings.speakerDiarizationExperiment
                 ? speakerDiarization.speaker(for: timing.start, duration: timing.duration)
                 : nil
-            batch.append(CaptionSegment(
+            batch.append(LiveCaptionSegment(CaptionSegment(
                 originalText: text, startTime: timing.start, duration: timing.duration, speaker: speaker
-            ))
+            )))
         }
         guard let latest = batch.last else { return }
         segments.append(contentsOf: batch)
@@ -270,16 +264,16 @@ extension LiveSessionViewModel {
         return last.startTime + last.duration
     }
 
-    func retryTranslation(for segment: CaptionSegment) {
+    func retryTranslation(for segment: LiveCaptionSegment) {
         guard segments.contains(where: { $0.id == segment.id }) else { return }
         requestTranslation(for: segment)
     }
 
     /// 自动翻译和手动重试走同一路径，只把结果回填到原有会话和字幕。
-    private func requestTranslation(for segment: CaptionSegment) {
+    private func requestTranslation(for segment: LiveCaptionSegment) {
         let segmentID = segment.id
-        guard settings.realtimeTranslationEnabled, translationIDsInFlight.insert(segmentID).inserted else { return }
-        failedTranslationIDs.remove(segmentID)
+        guard settings.realtimeTranslationEnabled, translationTasks[segmentID] == nil else { return }
+        segment.translation.begin()
 
         let recordingID = sessionID
         let pair = TranslationLanguagePair(
@@ -290,7 +284,10 @@ extension LiveSessionViewModel {
             guard let self, !Task.isCancelled else { return }
             defer {
                 self.translationTasks.removeValue(forKey: segmentID)
-                self.translationIDsInFlight.remove(segmentID)
+                // 录制结束后，最后一个请求完成才需要解除语言对锁定。
+                if self.state != .listening, self.sessionID == recordingID, self.translationTasks.isEmpty {
+                    self.objectWillChange.send()
+                }
             }
             let result = await self.translationService.translate(segment.originalText, for: pair)
             guard !Task.isCancelled else { return }
@@ -298,21 +295,12 @@ extension LiveSessionViewModel {
         }
     }
 
-    private func applyTranslation(_ text: String?, to segment: CaptionSegment, in recordingID: UUID) {
-        let index = sessionID == recordingID ? segments.lastIndex(where: { $0.id == segment.id }) : nil
-        guard let text, !text.isEmpty else {
-            if index != nil { failedTranslationIDs.insert(segment.id) }
-            return
-        }
-        if let index {
-            if segments[index].polishedText == nil, segments[index].translatedText != text {
-                translationStarts.record(segment.id)
-            }
-            segments[index].translatedText = text
-            failedTranslationIDs.remove(segment.id)
-            if index == segments.count - 1, liveDisplayText.isEmpty, !isRecognitionPaused {
-                updateVisuals(original: segment.originalText, translated: text)
-            }
+    private func applyTranslation(_ text: String?, to segment: LiveCaptionSegment, in recordingID: UUID) {
+        segment.translation.complete(text)
+        guard let text, !text.isEmpty else { return }
+        if sessionID == recordingID, segments.last?.id == segment.id,
+           liveDisplayText.isEmpty, !isRecognitionPaused {
+            updateVisuals(original: segment.originalText, translated: segment.translation.content.text)
         }
         transcriptStore.updateSegment(segment.id, in: recordingID) { $0.translatedText = text }
     }

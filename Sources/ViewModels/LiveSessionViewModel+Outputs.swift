@@ -51,7 +51,7 @@ extension LiveSessionViewModel {
         resetPiPPreview()
         pipController.shape = settings.pipShape
         if !isRecognitionPaused, liveDisplayText.isEmpty, let caption = segments.last {
-            let translation = settings.realtimeTranslationEnabled ? caption.displayTranslatedText : nil
+            let translation = settings.realtimeTranslationEnabled ? caption.translation.content.text : nil
             pipController.update(original: caption.originalText, translated: translation)
         } else {
             pipController.update(original: initialCaptionText, translated: nil)
@@ -189,7 +189,7 @@ extension LiveSessionViewModel {
         if !preview.isEmpty {
             updateVisuals(original: preview, translated: nil)
         } else if let latest = segments.last {
-            updateVisuals(original: latest.originalText, translated: latest.displayTranslatedText)
+            updateVisuals(original: latest.originalText, translated: latest.translation.content.text)
         }
     }
 
@@ -212,7 +212,7 @@ extension LiveSessionViewModel {
             endedAt: Date(),
             sourceLanguageIdentifier: sourceIdentifier,
             targetLanguageIdentifier: targetIdentifier,
-            segments: segments,
+            segments: segments.map(\.snapshot),
             speakerNames: settings.speakerNameRecognitionEnabled && !speakerNames.isEmpty ? speakerNames : nil
         )
         transcriptStore.save(snapshot)

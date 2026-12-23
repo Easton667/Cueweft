@@ -28,7 +28,6 @@ struct LiveCaptionsView: View {
     @State var systemPanelRequestTask: Task<Void, Never>?
     /// 单词释义弹窗
     @State var wordLookupRequest: WordLookupRequest?
-    @State var liveTextSelection: TextSelectionRequest?
 
     var body: some View {
         GeometryReader { proxy in
@@ -54,7 +53,6 @@ struct LiveCaptionsView: View {
             .onDisappear {
                 resetScrollLockPresentation()
             }
-            .sheet(item: $liveTextSelection) { TextSelectionSheet(request: $0) }
             .wordLookupSheet($wordLookupRequest)
         }
     }

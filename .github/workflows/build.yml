@@ -37,7 +37,9 @@ jobs:
             Sources/Services/TranslationService.swift Tests/HistoryRegression.swift -o "$RUNNER_TEMP/cueweft-history"
           "$RUNNER_TEMP/cueweft-history"
           xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos26.0" \
-            Sources/Models/CaptionText.swift Sources/Services/SpeechPreviewBuffer.swift \
+            Sources/Models/CaptionSpeaker.swift Sources/Models/CaptionSegment.swift \
+            Sources/Models/LiveCaptionSegment.swift Sources/Models/CaptionText.swift \
+            Sources/Services/SpeechPreviewBuffer.swift \
             Sources/Views/LiveCaptionReveal.swift Tests/SpeechPreviewRegression.swift -o "$RUNNER_TEMP/cueweft-preview"
           "$RUNNER_TEMP/cueweft-preview"
 

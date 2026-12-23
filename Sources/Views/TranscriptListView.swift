@@ -306,7 +306,7 @@ private struct TranscriptDetailView: View {
         hasPrevious: Bool
     ) -> some View {
         CaptionSegmentRow(
-            segment: segment,
+            source: .history(segment),
             onPolishRequest: { polish(segment) },
             onWordTap: lookupWord,
             speaker: segment.speaker

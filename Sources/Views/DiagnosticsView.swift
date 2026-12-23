@@ -79,8 +79,8 @@ struct DiagnosticsView: View {
             }
             LabeledContent("已确认字幕", value: viewModel.segments.count.formatted())
             LabeledContent("实时翻译", value: onOff(viewModel.settings.realtimeTranslationEnabled))
-            LabeledContent("翻译进行中", value: viewModel.translationIDsInFlight.count.formatted())
-            LabeledContent("翻译失败", value: viewModel.failedTranslationIDs.count.formatted())
+            LabeledContent("翻译进行中", value: viewModel.translationTasks.count.formatted())
+            LabeledContent("翻译失败", value: viewModel.segments.lazy.filter { $0.translation.content.status == .failed }.count.formatted())
             LabeledContent("AI 引擎", value: viewModel.aiService.statusText)
             LabeledContent("画中画", value: onOff(viewModel.isPictureInPictureActive))
         }

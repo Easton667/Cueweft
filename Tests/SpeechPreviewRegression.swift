@@ -1,9 +1,12 @@
 import CoreMedia
+import Dispatch
 import Foundation
+import Observation
 import Speech
 
 // 在 macOS 26+ 上运行：
 // xcrun swiftc -target "$(uname -m)-apple-macos26.0" Sources/Models/CaptionText.swift \
+//   Sources/Models/CaptionSpeaker.swift Sources/Models/CaptionSegment.swift Sources/Models/LiveCaptionSegment.swift \
 //   Sources/Services/SpeechPreviewBuffer.swift Sources/Views/LiveCaptionReveal.swift \
 //   Tests/SpeechPreviewRegression.swift -o /tmp/cueweft-preview && /tmp/cueweft-preview
 @main
@@ -46,6 +49,8 @@ struct SpeechPreviewRegression {
         randomizedRevisions()
         longSpeech()
         translationReveal()
+        independentTranslationUpdates()
+        previewHandoff()
         print("字幕时间线回归检查通过")
     }
 
@@ -206,13 +211,10 @@ struct SpeechPreviewRegression {
 
     private static func translationReveal() {
         let now = ContinuousClock().now
-        var arrivals = CaptionTranslationStarts()
-        let id = UUID()
-        arrivals.record(id, at: now)
         let firstFrame = now.advanced(by: .milliseconds(16))
         for text in ["好", "你好，世界！", "Hello 👋🏽", String(repeating: "长句翻译", count: 300)] {
             // 缓存命中时译文与气泡同帧出现，仍应与随后回填的字幕共用同一渐显进度。
-            var cached = LiveCaptionReveal(visibleText: text, startedAt: arrivals[id], now: firstFrame)
+            var cached = LiveCaptionReveal(visibleText: text, startedAt: now, now: firstFrame)
             var regular = LiveCaptionReveal()
             regular.update(text, at: now)
             precondition(!cached.batches.isEmpty && cached.batches.count <= 6)
@@ -225,15 +227,72 @@ struct SpeechPreviewRegression {
         }
 
         let past = now.advanced(by: LiveCaptionReveal.maximumDuration)
-        let old = LiveCaptionReveal(visibleText: "旧译文", startedAt: arrivals[id], now: past)
+        let old = LiveCaptionReveal(visibleText: "旧译文", startedAt: now, now: past)
         precondition(old.batches.isEmpty && old.text == "旧译文")
-        arrivals.record(UUID(), at: past)
-        precondition(arrivals[id] == nil)
         var corrected = LiveCaptionReveal(visibleText: "甲乙丙")
         corrected.update("甲丁丙", at: now)
         precondition(corrected.batches.map(\.range) == [1..<2])
         corrected.showImmediately("甲丁丙")
         precondition(corrected.deadline == nil)
+    }
+
+    private static func independentTranslationUpdates() {
+        let now = ContinuousClock().now
+        let row = LiveCaptionSegment(CaptionSegment(originalText: "你好", startTime: 1))
+        let other = LiveCaptionSegment(CaptionSegment(originalText: "你好", startTime: 2))
+        let id = row.id
+        withObservationTracking {
+            _ = row.originalText
+            _ = row.speaker
+            _ = other.translation.content
+        } onChange: {
+            preconditionFailure("译文更新影响了原文或另一句")
+        }
+        row.translation.begin()
+        precondition(row.translation.content.status == .pending)
+        row.translation.complete(nil)
+        precondition(row.translation.content.status == .failed)
+        row.translation.begin()
+        let refreshed = DispatchSemaphore(value: 0)
+        withObservationTracking {
+            _ = row.translation.content
+        } onChange: {
+            refreshed.signal()
+        }
+        row.translation.complete("Hello", at: now)
+        precondition(refreshed.wait(timeout: .now()) == .success)
+        let archived = row.snapshot
+        row.translation.complete("Hello", at: now.advanced(by: .seconds(1)))
+        precondition(row.translation.content.startedAt == now)
+        row.translation.polish("Hi")
+        precondition(row.id == id && row.originalText == "你好" && row.snapshot.displayTranslatedText == "Hi")
+        precondition(archived.displayTranslatedText == "Hello" && other.snapshot.translatedText == nil)
+    }
+
+    private static func previewHandoff() {
+        let preview = LivePreviewState()
+        preview.update("Hello", awaitingSegmentation: false)
+        let draft = preview.drafts[0]
+        let changed = DispatchSemaphore(value: 0)
+        withObservationTracking {
+            _ = preview.drafts
+        } onChange: {
+            changed.signal()
+        }
+        preview.update("Hello world", awaitingSegmentation: true)
+        precondition(changed.wait(timeout: .now()) == .timedOut)
+        precondition(preview.drafts[0] === draft && draft.awaitingSegmentation)
+        preview.update("", awaitingSegmentation: false)
+        precondition(changed.wait(timeout: .now()) == .success)
+        precondition(preview.drafts.isEmpty && draft.text == "Hello world")
+
+        var reveal = LiveCaptionReveal(visibleText: "Hello ")
+        let now = ContinuousClock().now
+        reveal.update("Hello world", at: now)
+        precondition(reveal.portion("Hello ", startingAt: 0) == nil)
+        let part = reveal.portion("world", startingAt: 6)
+        precondition(part?.batches.first?.start == now)
+        precondition(part?.batches.flatMap { $0.range } == Array(0..<5))
     }
 
     private static func longSpeech() {
