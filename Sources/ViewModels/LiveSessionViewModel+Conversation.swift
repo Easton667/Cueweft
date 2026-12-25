@@ -32,7 +32,7 @@ extension LiveSessionViewModel {
 
     /// 只尝试接回同一录制中紧邻的末句，合并后仍用原气泡 ID。
     func appendSmart(_ incoming: [LiveCaptionSegment], plan: SegmentationPlan?) {
-        var batch = plan == nil ? repairAutomaticSplits(incoming) : incoming
+        var batch = repairAutomaticSplits(incoming)
         var provisional: String?
         guard let first = batch.first else { return }
         let advice = plan?.advice ?? .automatic
@@ -42,7 +42,8 @@ extension LiveSessionViewModel {
             let end = previous.startTime + (previous.duration ?? 0)
             gap = first.startTime - end
             join = ConversationBoundary.shouldJoin(
-                previous.snapshot, first.snapshot, probability: turns.score(near: end, nextStart: first.startTime), advice: advice
+                previous.snapshot, first.snapshot, probability: turns.score(near: end, nextStart: first.startTime),
+                advice: advice, continuousSpeech: turns.continuousSpeech(near: end, nextStart: first.startTime)
             )
             if join {
                 provisional = previous.translation.content.text
@@ -71,14 +72,22 @@ extension LiveSessionViewModel {
         refreshConversationSummary()
     }
 
-    private func repairAutomaticSplits(_ rows: [LiveCaptionSegment]) -> [LiveCaptionSegment] {
+    func repairAutomaticSplits(_ rows: [LiveCaptionSegment]) -> [LiveCaptionSegment] {
         guard rows.count > 1 else { return rows }
         var result: [LiveCaptionSegment] = []
         for row in rows {
-            if let previous = result.last,
-               let score = turns.score(near: previous.startTime + (previous.duration ?? 0), nextStart: row.startTime),
-               score <= 0.30, ConversationBoundary.shouldJoin(previous.snapshot, row.snapshot,
-                                                              probability: score, advice: .automatic) {
+            guard let previous = result.last else {
+                result.append(row)
+                continue
+            }
+            let end = previous.startTime + (previous.duration ?? 0)
+            let join = ConversationBoundary.shouldJoin(
+                previous.snapshot, row.snapshot,
+                probability: turns.score(near: end, nextStart: row.startTime),
+                advice: .automatic, withinResult: true,
+                continuousSpeech: turns.continuousSpeech(near: end, nextStart: row.startTime)
+            )
+            if join {
                 result[result.count - 1] = LiveCaptionSegment(ConversationBoundary.joined(previous.snapshot, row.snapshot))
             } else {
                 result.append(row)

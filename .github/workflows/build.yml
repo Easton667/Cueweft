@@ -43,7 +43,8 @@ jobs:
             Sources/Models/LiveCaptionSegment.swift Sources/Models/TranscriptSession.swift \
             Sources/Services/ConversationMemory.swift \
             Sources/Services/SpeechPreviewBuffer.swift \
-            Sources/Views/LiveCaptionReveal.swift Tests/SpeechPreviewRegression.swift -o "$RUNNER_TEMP/cueweft-preview"
+            Sources/Views/LiveCaptionReveal.swift Tests/ConversationRegression.swift \
+            Tests/SpeechPreviewRegression.swift -o "$RUNNER_TEMP/cueweft-preview"
           "$RUNNER_TEMP/cueweft-preview"
 
       - name: 诊断版验证停顿模型加载和推理
@@ -67,6 +68,7 @@ jobs:
             -scheme Cueweft \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/DerivedData-Sim \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             CODE_SIGNING_ALLOWED=NO
 
       # 真机 SDK Release 构建（无签名），用于产出 IPA 制品
@@ -79,6 +81,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -configuration "$BUILD_CONFIGURATION" \
             -derivedDataPath build/DerivedData-Device \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
@@ -108,16 +111,22 @@ jobs:
           done
           python3 - "$APP" "$BUILD_CONFIGURATION" <<'PYTHON'
           import json
+          import os
           import plistlib
           import sys
           from pathlib import Path
 
           app = Path(sys.argv[1])
           parent_id = 'com.example.cueweft'
-          assert plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier'] == parent_id
+          main = plistlib.loads((app / 'Info.plist').read_bytes())
+          assert main['CFBundleIdentifier'] == parent_id
+          assert main['CFBundleVersion'] == os.environ['GITHUB_RUN_NUMBER']
+          binary = (app / main['CFBundleExecutable']).read_bytes()
+          assert b'smartTurnsEnabled' in binary and '智能分段与续接'.encode() in binary
           for name, suffix in [('CueweftBroadcast', 'broadcast'), ('CueweftWidget', 'widget')]:
               info = plistlib.loads((app / 'PlugIns' / (name + '.appex') / 'Info.plist').read_bytes())
               assert info['CFBundleIdentifier'] == f'{parent_id}.{suffix}'
+              assert info['CFBundleVersion'] == main['CFBundleVersion']
               if suffix == 'broadcast':
                   extension = info['NSExtension']
                   assert extension['NSExtensionPointIdentifier'] == 'com.apple.broadcast-services-upload'
@@ -129,7 +138,7 @@ jobs:
               entitlements = plistlib.loads(Path(target['CODE_SIGN_ENTITLEMENTS']).read_bytes())
               assert entitlements['com.apple.security.application-groups'] == ['group.com.example.cueweft']
 
-          data = (app / 'Cueweft').read_bytes()
+          data = binary
           assert b'com.example.cueweft.broadcast' in data
           assert (b'DiagnosticsView' in data) == (sys.argv[2] == 'Diagnostics')
           assert not any(p.suffix in {'.mlmodel', '.mlmodelc', '.mlpackage'} for p in app.rglob('*'))

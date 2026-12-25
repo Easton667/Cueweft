@@ -11,6 +11,7 @@ final class TurnDetection {
     @ObservationIgnored private var preparation: Task<Void, Never>?
     @ObservationIgnored private var worker: TurnAudioWorker?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var speech: [Range<TimeInterval>] = []
     @ObservationIgnored private var signals: [(time: TimeInterval, score: Double)] = []
 
     func prepare() {
@@ -41,6 +42,14 @@ final class TurnDetection {
             guard let self, self.generation == token else { return }
             self.signals.append((time, score))
             if self.signals.count > 32 { self.signals.removeFirst() }
+        } voiced: { [weak self] start, end in
+            guard let self, self.generation == token else { return }
+            if let last = self.speech.last, abs(last.upperBound - start) < 0.005 {
+                self.speech[self.speech.count - 1] = last.lowerBound..<end
+            } else {
+                self.speech.append(start..<end)
+            }
+            if self.speech.count > 32 { self.speech.removeFirst() }
         } status: { [weak self] loaded in
             guard let self, self.generation == token else { return }
             self.status = loaded ? "正在本机分析语音停顿" : "模型暂不可用，已使用基础分段。"
@@ -49,6 +58,10 @@ final class TurnDetection {
         worker = next
         prepare()
         return { [weak next] buffer, offset in next?.append(buffer, offset: offset) }
+    }
+
+    func continuousSpeech(near end: TimeInterval, nextStart: TimeInterval) -> Bool {
+        speech.contains { $0.lowerBound <= end - 0.12 && $0.upperBound >= nextStart + 0.12 }
     }
 
     func score(near end: TimeInterval, nextStart: TimeInterval) -> Double? {
@@ -61,6 +74,7 @@ final class TurnDetection {
     func stop() {
         generation &+= 1
         signals.removeAll()
+        speech.removeAll()
         if worker != nil, !failed, !preparing { status = "本地模型已就绪" }
         worker = nil
     }

@@ -2,6 +2,21 @@ import Observation
 import Foundation
 import NaturalLanguage
 
+struct SpeechWordTiming {
+    let letters: Range<Int>
+    let start: TimeInterval
+    let end: TimeInterval
+
+    /// 跨越句界的粗粒度时间戳不能拆成两个精确时间。此时回退到原有估算。
+    static func span(in words: [Self], covering range: Range<Int>) -> (start: TimeInterval, duration: TimeInterval)? {
+        guard let first = words.first(where: { $0.letters.overlaps(range) }),
+              let last = words.last(where: { $0.letters.overlaps(range) }),
+              first.letters.lowerBound >= range.lowerBound, last.letters.upperBound <= range.upperBound,
+              first.start < last.end else { return nil }
+        return (first.start, last.end - first.start)
+    }
+}
+
 enum CaptionText {
     private static let sentenceSeparators = CharacterSet.punctuationCharacters.union(.newlines)
 

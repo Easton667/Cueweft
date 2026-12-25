@@ -10,7 +10,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
 
     var locale: Locale = Locale(identifier: "zh-Hans")
 
-    var onFinalSegment: ((_ text: String, _ startTime: TimeInterval, _ duration: TimeInterval) -> Void)?
+    var onFinalSegment: ((_ text: String, _ startTime: TimeInterval, _ duration: TimeInterval, _ words: [SpeechWordTiming]) -> Void)?
     var onPartialUpdate: ((_ text: String) -> Void)?
     var onAnalysisBuffer: (@Sendable (AVAudioPCMBuffer, TimeInterval) -> Void)?
     var onMicrophoneBuffer: ((AVAudioPCMBuffer) -> Void)?
@@ -134,7 +134,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
         let remaining = preview.fragments
         preview = SpeechPreviewBuffer()
         for fragment in remaining {
-            submitSegment(fragment.text, audioRange: fragment.range)
+            submitSegment(fragment)
         }
     }
 
@@ -326,7 +326,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
         if !ready.isEmpty || !preview.fragments.isEmpty { CaptionTimings.receivedText() }
         #endif
         for fragment in ready {
-            submitSegment(fragment.text, audioRange: fragment.range)
+            submitSegment(fragment)
         }
         onPartialUpdate?(CaptionText.join(preview.fragments.map(\.text)))
         if !result.isFinal, let analyzer {
@@ -386,14 +386,14 @@ final class SpeechRecognizerService: SpeechRecognizing {
     }
 
     /// 段落落库：优先使用识别结果携带的音频时间，缺失时沿用上一段结束时间
-    private func submitSegment(_ text: String, audioRange: CMTimeRange?) {
+    private func submitSegment(_ fragment: SpeechPreviewBuffer.Fragment) {
         let now = max(lastSegmentEnd, Date().timeIntervalSince(sessionStartDate))
-        let seconds = audioRange.map { CMTimeGetSeconds($0.start) }
-        let elapsed = seconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        let seconds = fragment.range.start.seconds
+        let elapsed: TimeInterval? = seconds.isFinite && seconds >= 0 ? seconds : nil
         let start = max(lastSegmentEnd, min(elapsed.map { $0 + analysisTimeOffset } ?? lastSegmentEnd, now))
-        let audioDuration = audioRange.map { CMTimeGetSeconds($0.duration) }
-        let duration = audioDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
+        let length = fragment.range.duration.seconds
+        let duration = length.isFinite && length > 0 ? length : 0
         lastSegmentEnd = min(now, start + duration)
-        onFinalSegment?(text, start, duration)
+        onFinalSegment?(fragment.text, start, duration, fragment.wordTimings)
     }
 }

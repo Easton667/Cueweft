@@ -143,6 +143,7 @@ final class LiveSessionViewModel: ObservableObject {
         let text: String
         let startTime: TimeInterval
         let duration: TimeInterval
+        let words: [SpeechWordTiming]
     }
 
     var pendingChunks: [PendingSpeechChunk] = []
@@ -219,8 +220,8 @@ final class LiveSessionViewModel: ObservableObject {
             guard let self, !self.isRecognitionPaused else { return }
             self.publishPartialText(text)
         }
-        speechRecognizer.onFinalSegment = { [weak self] text, startTime, duration in
-            self?.handleFinalSegment(text, startTime: startTime, duration: duration)
+        speechRecognizer.onFinalSegment = { [weak self] text, startTime, duration, words in
+            self?.handleFinalSegment(text, startTime: startTime, duration: duration, words: words)
         }
         speechRecognizer.onError = { [weak self] message in
             self?.handleError(message)

@@ -11,11 +11,14 @@ final class TurnAudioWorker: @unchecked Sendable {
     private var engine: TurnInference?
     private var elapsed: TimeInterval = 0
     private let report: @MainActor @Sendable (TimeInterval, Double) -> Void
+    private let voiced: @MainActor @Sendable (TimeInterval, TimeInterval) -> Void
     private let status: @MainActor @Sendable (Bool) -> Void
 
     init(report: @escaping @MainActor @Sendable (TimeInterval, Double) -> Void,
+         voiced: @escaping @MainActor @Sendable (TimeInterval, TimeInterval) -> Void,
          status: @escaping @MainActor @Sendable (Bool) -> Void) {
         self.report = report
+        self.voiced = voiced
         self.status = status
     }
 
@@ -41,9 +44,11 @@ final class TurnAudioWorker: @unchecked Sendable {
                       let channel = mono.floatChannelData?[0] else { return }
                 let samples = UnsafeBufferPointer(start: channel, count: Int(mono.frameLength))
                 do {
-                    try engine.consume(samples, start: start) { [report = self.report] time, probability in
+                    try engine.consume(samples, start: start, onSpeech: { [voiced = self.voiced] start, end in
+                        Task { @MainActor in voiced(start, end) }
+                    }, report: { [report = self.report] time, probability in
                         Task { @MainActor in report(time, probability) }
-                    }
+                    })
                 } catch {
                     self.engine = nil
                     Task { @MainActor [status = self.status] in status(false) }
@@ -91,6 +96,7 @@ final class TurnInference {
     }
 
     func consume(_ samples: UnsafeBufferPointer<Float>, start: TimeInterval,
+                 onSpeech: (TimeInterval, TimeInterval) -> Void = { _, _ in },
                  report: (TimeInterval, Double) -> Void) throws {
         if let nextTime, abs(start - nextTime) > 0.08 {
             pending.removeAll(keepingCapacity: true)
@@ -108,6 +114,7 @@ final class TurnInference {
         while pending.count - index >= Self.frame {
             let chunk = Array(pending[index..<(index + Self.frame)])
             let speech = try voiced(chunk)
+            if speech { onSpeech(time, time + Double(Self.frame) / 16_000) }
             if history.count + chunk.count > Self.window {
                 history.removeFirst(history.count + chunk.count - Self.window)
             }

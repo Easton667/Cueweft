@@ -15,6 +15,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 captionSection
+                smartTurnsSection
                 speakerSection
                 floatingCaptionSection
                 historyAndAISection
@@ -64,15 +65,29 @@ struct SettingsView: View {
                 get: { settings.realtimeTranslationEnabled },
                 set: { viewModel.setRealtimeTranslationEnabled($0) }
             ))
-            Toggle("智能分段与续接", isOn: Binding(
+            Toggle("识别时保持屏幕常亮", isOn: Binding(
+                get: { settings.keepScreenOnWhileRecognizing },
+                set: { settings.keepScreenOnWhileRecognizing = $0 }
+            ))
+        } header: {
+            Text("实时字幕")
+        }
+    }
+
+    private var smartTurnsSection: some View {
+        Section {
+            Toggle(isOn: Binding(
                 get: { settings.smartTurnsEnabled },
                 set: { enabled in
                     settings.smartTurnsEnabled = enabled
                     settings.objectWillChange.send()
                     if enabled { viewModel.turns.prepare() } else { viewModel.turns.disable() }
                 }
-            ))
-            .disabled(viewModel.state == .listening)
+            )) {
+                Label("智能分段与续接", systemImage: "text.bubble")
+            }
+            .disabled(!viewModel.canContinueRecording)
+
             if settings.smartTurnsEnabled {
                 HStack {
                     Text(viewModel.turns.status).font(.footnote).foregroundStyle(.secondary)
@@ -81,14 +96,14 @@ struct SettingsView: View {
                     if viewModel.turns.failed { Button("重试") { viewModel.turns.prepare() } }
                 }
             }
-            Toggle("识别时保持屏幕常亮", isOn: Binding(
-                get: { settings.keepScreenOnWhileRecognizing },
-                set: { settings.keepScreenOnWhileRecognizing = $0 }
-            ))
         } header: {
-            Text("实时字幕")
+            Text("对话处理")
         } footer: {
-            Text("智能分段首次开启需下载约 18 MB，音频在本机分析。使用已授权的自定义 AI 时，会发送相关字幕上下文以判断续接、话题和译文。")
+            if !viewModel.canContinueRecording {
+                Text("停止识别后可更改此选项。")
+            } else {
+                Text("首次开启需下载约 18 MB，音频在本机分析。使用已授权的自定义 AI 时，会发送相关字幕上下文以判断续接、话题和译文。")
+            }
         }
     }
 
@@ -261,7 +276,7 @@ struct SettingsView: View {
 
     private var settingsFooter: some View {
         VStack(spacing: 0) {
-            Text("版本 \(appVersion)")
+            Text("内部版本号 \(buildNumber)")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 
@@ -283,7 +298,12 @@ struct SettingsView: View {
         .listRowSeparator(.hidden)
     }
 
-    private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+    private var buildNumber: String {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–"
+        #if CUEWEFT_DIAGNOSTICS
+        return "\(build) · 诊断版"
+        #else
+        return "\(build) · 普通版"
+        #endif
     }
 }

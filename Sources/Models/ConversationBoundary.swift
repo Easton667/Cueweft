@@ -78,8 +78,23 @@ enum AISegmentationParser {
 }
 
 enum ConversationBoundary {
+    /// 仅用于评估断点，不截断或丢弃任何短句。
+    static func isShort(_ text: String) -> Bool {
+        let letters = text.filter { $0.isLetter || $0.isNumber }
+        if letters.count <= 4 { return true }
+        return letters.allSatisfy(\.isASCII) && text.split(whereSeparator: \.isWhitespace).count <= 2
+    }
+
+    private static func isHardStop(_ text: String) -> Bool {
+        guard let last = text.trimmingCharacters(in: closing).last else { return true }
+        return "?!？！؟".contains(last)
+    }
+
+    private static let closing = CharacterSet(charactersIn: "\"'”’」』》】）)]}").union(.whitespacesAndNewlines)
+
     static func shouldJoin(_ last: CaptionSegment, _ next: CaptionSegment,
-                           probability: Double?, advice: TurnAdvice) -> Bool {
+                           probability: Double?, advice: TurnAdvice,
+                           withinResult: Bool = false, continuousSpeech: Bool = false) -> Bool {
         let end = last.startTime + (last.duration ?? 0)
         let gap = next.startTime - end
         let text = last.originalText
@@ -89,23 +104,33 @@ enum ConversationBoundary {
               next.startTime - last.startTime < 15, last.polishedText == nil,
               text != next.originalText, !text.isEmpty, !next.originalText.isEmpty else { return false }
         if let a = last.speaker, let b = next.speaker, a.number != b.number { return false }
-        let closing = CharacterSet(charactersIn: "\"'”’」』》】）)]}").union(.whitespacesAndNewlines)
         let words = CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines)
-        guard let mark = text.trimmingCharacters(in: closing).last, !"?!？！؟".contains(mark),
+        guard let mark = text.trimmingCharacters(in: closing).last, !isHardStop(text),
               text.trimmingCharacters(in: words).caseInsensitiveCompare(
                 next.originalText.trimmingCharacters(in: words)
               ) != .orderedSame else { return false }
         if let probability, probability >= 0.7 { return false }
         if advice == .join { return true }
 
-        // 只有停顿模型明确认为未说完，才允许跨系统自动句号续接。
         let continuing = probability.map { $0 <= 0.30 } ?? false
         let known = last.speaker != nil && next.speaker != nil
+        let shortHead = isShort(text)
+        let shortTail = isShort(next.originalText)
+        let noPause = probability == nil && continuousSpeech && gap <= 0.22
         if "。.".contains(mark) {
-            return continuing && gap < (known ? 1.8 : 1.3) && text.count > 3
+            // 防止连续简短答复被粘在一起。短引导语遇到连续发声则可以续接。
+            if shortHead && shortTail { return continuing && known && gap <= 0.35 }
+            if continuing { return gap < (known ? 1.8 : 1.3) }
+            return noPause && shortHead && !shortTail
         }
         if continuing { return gap < (known ? 2.2 : 1.3) }
         let punctuation = "，、,:：…".contains(mark)
+        if withinResult {
+            // AI 换行不代表确实换人。只修复紧邻且没有完整句末的零碎分段。
+            return (shortHead || shortTail) && gap <= 0.22 && probability == nil
+                && !"；;".contains(mark)
+        }
+        if !shortTail, shortHead, gap <= 0.22, probability == nil { return true }
         let limit = punctuation ? 1.2 : (known ? 0.8 : 0.38)
         return gap < limit && (punctuation || text.count > 3)
     }
@@ -114,7 +139,13 @@ enum ConversationBoundary {
     static func regroup(_ parts: [SpeechFragment], speakers: [CaptionSpeaker?]) -> [CaptionSegment]? {
         guard speakers.count == parts.count, Set(speakers.compactMap { $0?.number }).count > 1 else { return nil }
         var rows: [CaptionSegment] = []
-        for (part, speaker) in zip(parts, speakers) {
+        for (index, part) in parts.enumerated() {
+            var speaker = speakers[index]
+            // 极短片段可能还没有声纹。只有两侧已确认是同一人时才补齐。
+            if speaker == nil, index > 0, index + 1 < parts.count,
+               let left = speakers[index - 1], left.number == speakers[index + 1]?.number {
+                speaker = left
+            }
             let next = part.segment(speaker: speaker)
             if let speaker, let last = rows.last, last.speaker?.number == speaker.number {
                 rows[rows.count - 1] = joined(last, next)

@@ -9,18 +9,18 @@ import Speech
 //   Sources/Models/CaptionSpeaker.swift Sources/Models/CaptionSegment.swift Sources/Models/LiveCaptionSegment.swift \
 //   Sources/Models/TranscriptSession.swift Sources/Services/ConversationMemory.swift \
 //   Sources/Services/SpeechPreviewBuffer.swift Sources/Views/LiveCaptionReveal.swift \
-//   Tests/SpeechPreviewRegression.swift -o /tmp/cueweft-preview && /tmp/cueweft-preview
+//   Tests/ConversationRegression.swift Tests/SpeechPreviewRegression.swift -o /tmp/cueweft-preview && /tmp/cueweft-preview
 @main
 struct SpeechPreviewRegression {
-    private static func time(_ seconds: Double) -> CMTime {
+    static func time(_ seconds: Double) -> CMTime {
         CMTime(seconds: seconds, preferredTimescale: 1000)
     }
 
-    private static func range(_ start: Double, _ end: Double) -> CMTimeRange {
+    static func range(_ start: Double, _ end: Double) -> CMTimeRange {
         CMTimeRange(start: time(start), end: time(end))
     }
 
-    private struct Stream {
+    struct Stream {
         var buffer = SpeechPreviewBuffer()
         var committed: [String] = []
         var pending: [String] { buffer.fragments.map(\.text) }
@@ -37,6 +37,10 @@ struct SpeechPreviewRegression {
 
     static func main() {
         repeatedResults()
+        shiftedReplay()
+        untimedReplay()
+        wordBoundaries()
+        shortContinuations()
         implicitFinalization()
         overlappingResults()
         crossingWord()
@@ -296,89 +300,6 @@ struct SpeechPreviewRegression {
         let part = reveal.portion("world", startingAt: 6)
         precondition(part?.batches.first?.start == now)
         precondition(part?.batches.flatMap { $0.range } == Array(0..<5))
-    }
-
-    private static func conversationBoundaries() {
-        let a = CaptionSpeaker(number: 1, gender: .unknown)
-        let b = CaptionSpeaker(number: 2, gender: .unknown)
-        let first = CaptionSegment(originalText: "I think we should.", translatedText: "旧译文",
-                                   startTime: 0, duration: 2, speaker: a)
-        var next = CaptionSegment(originalText: "go back.", startTime: 3.2, duration: 1, speaker: a)
-        precondition(ConversationBoundary.shouldJoin(first, next, probability: 0.1, advice: .automatic))
-        precondition(!ConversationBoundary.shouldJoin(first, next, probability: 0.9, advice: .automatic))
-        precondition(!ConversationBoundary.shouldJoin(first, next, probability: 0.1, advice: .topic))
-        let result = ConversationBoundary.joined(first, next)
-        precondition(result.id == first.id && result.originalText == "I think we should go back.")
-        precondition(result.duration == 4.2 && result.translatedText == nil)
-        precondition(result.fragments?.map(\.text) == [first.originalText, next.originalText])
-        let updating = LiveCaptionSegment(result)
-        updating.translation.begin(keeping: first.translatedText)
-        precondition(updating.translation.content.text == "旧译文" && updating.snapshot.translatedText == nil)
-        updating.translation.complete("新译文")
-        precondition(updating.snapshot.translatedText == "新译文" && updating.translation.content.provisional == nil)
-        next.speaker = b
-        precondition(!ConversationBoundary.shouldJoin(first, next, probability: 0.1, advice: .join))
-        let question = CaptionSegment(originalText: "一起吃饭吗？", startTime: 0, duration: 3)
-        precondition(!ConversationBoundary.shouldJoin(question, next, probability: 0.1, advice: .join))
-        for text in ["He asked \"Why?\"", "“可以吗？”", "真的？】", "هل توافق؟"] {
-            let quoted = CaptionSegment(originalText: text, startTime: 0, duration: 3)
-            precondition(!ConversationBoundary.shouldJoin(quoted, next, probability: 0.1, advice: .join))
-        }
-        let brief = CaptionSegment(originalText: "好", startTime: 0, duration: 0.08)
-        let overlapping = CaptionSegment(originalText: "明白了", startTime: 0, duration: 0.07)
-        precondition(!ConversationBoundary.shouldJoin(brief, overlapping, probability: 0.05, advice: .join))
-        let response = CaptionSegment(originalText: "明白了", startTime: 5, duration: 1)
-        let parts = [first, next, response].map(SpeechFragment.init)
-        let rows = ConversationBoundary.regroup(parts, speakers: [a, a, b])
-        precondition(rows?.count == 2 && rows?.first?.originalText == result.originalText)
-        precondition(rows?.first?.id == first.id && rows?.last?.id == response.id)
-        precondition(ConversationBoundary.regroup(parts, speakers: [a, nil, a]) == nil)
-        let prefix = CaptionSegment(originalText: "我没告诉你。", startTime: 1, duration: 2)
-        let suffix = CaptionSegment(originalText: "是因为怕你担心。", startTime: 3.4, duration: 1)
-        precondition(ConversationBoundary.shouldJoin(prefix, suffix, probability: nil, advice: .join))
-        precondition(ConversationBoundary.joined(prefix, suffix).originalText == "我没告诉你是因为怕你担心。")
-        let late = CaptionSegment(originalText: "好。", startTime: 8, duration: 1)
-        precondition(!ConversationBoundary.shouldJoin(prefix, late, probability: 0.2, advice: .join))
-        let repeated = CaptionSegment(originalText: "好！", startTime: 9, duration: 1)
-        precondition(!ConversationBoundary.shouldJoin(late, repeated, probability: 0.1, advice: .join))
-        let shifted = result.shifted(by: 8)
-        precondition(shifted.id == result.id && shifted.startTime == 8)
-        precondition(shifted.fragments?.first?.start == 8 && result.fragments?.first?.start == 0)
-        var memory = ConversationMemory()
-        let previous = TranscriptSession(startedAt: Date(), endedAt: Date(), sourceLanguageIdentifier: "en-US",
-                                         targetLanguageIdentifier: "zh-Hans", segments: [first], summary: "讨论计划")
-        memory.reset(previous: previous)
-        let prior = memory.context([], names: [:])
-        precondition(prior.contains("讨论计划") && prior.contains(first.originalText))
-        var topic = LiveCaptionSegment(next)
-        topic.markTopic()
-        let current = memory.context([topic], names: [:])
-        precondition(current.contains(next.originalText) && !current.contains(first.originalText))
-        precondition(!current.contains("讨论计划"))
-        let revision = memory.contextID
-        memory.startTopic(at: 1)
-        let nextContext = memory.context([LiveCaptionSegment(first), topic], names: [:])
-        precondition(memory.contextID != revision && !nextContext.contains("讨论计划"))
-        precondition(!nextContext.contains(first.originalText) && nextContext.contains(next.originalText))
-        memory.didSplitRow(at: 0, additional: 1)
-        precondition(memory.topicStart == 2 && memory.summarizedCount == 2)
-        memory.reset()
-        precondition(memory.context([], names: [:]).isEmpty)
-        print("短停顿续接、问答、话题、长停顿与换人保护通过")
-    }
-
-    private static func segmentationParser() {
-        let text = "I agree. Let's go."
-        let parsed = AISegmentationParser.parse("NEW CONTEXT\nI agree.\nLet's go.", original: text, smart: true)
-        precondition(parsed?.lines == ["I agree.", "Let's go."] && parsed?.needsContext == true)
-        precondition(parsed?.advice == .separate)
-        precondition(AISegmentationParser.parse("I agree.\nLet's go.", original: text, smart: false) != nil)
-        precondition(AISegmentationParser.parse("Iagree. Let's go.", original: text, smart: false) == nil)
-        precondition(AISegmentationParser.parse("JO\nIN", original: "JOIN", smart: true) == nil)
-        precondition(AISegmentationParser.parse("JOIN\n你好你好", original: "你好", smart: true) == nil)
-        precondition(AISegmentationParser.parse("TOPIC\n第一句\n第二句", original: "第一句第二句",
-                                                smart: true)?.advice == .topic)
-        print("断句标记、英文空格和原文完整性检查通过")
     }
 
     private static func longSpeech() {

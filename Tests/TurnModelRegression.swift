@@ -16,7 +16,7 @@ struct TurnModelRegression {
         let engine = try TurnInference(vad: files.vad, turn: files.turn)
         let silence = [Float](repeating: 0, count: 8192)
         try silence.withUnsafeBufferPointer { samples in
-            try engine.consume(samples, start: 0) { _, _ in }
+            try engine.consume(samples, start: 0, report: { _, _ in })
         }
         let input = (0..<16000).map { Float(sin(Double($0) * 0.12) * 0.05) }
         let score = try engine.completionProbability(input)

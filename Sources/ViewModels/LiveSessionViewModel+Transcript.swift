@@ -85,14 +85,14 @@ extension LiveSessionViewModel {
         text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
     }
 
-    func handleFinalSegment(_ text: String, startTime: TimeInterval, duration: TimeInterval) {
+    func handleFinalSegment(_ text: String, startTime: TimeInterval, duration: TimeInterval, words: [SpeechWordTiming]) {
         // 系统识别定稿后，已完整的句子可直接翻译。
         resetPartialPreview()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.containsSpeechContent(trimmed) else { return }
 
         // 暂停时落下已识别的尾句，实时气泡继续保持暂停提示。
-        let chunk = PendingSpeechChunk(text: trimmed, startTime: startTime, duration: duration)
+        let chunk = PendingSpeechChunk(text: trimmed, startTime: startTime, duration: duration, words: words)
         guard !isRecognitionPaused, aiService.isAvailable else {
             // 暂停或切换引擎时，先按原顺序取出仍在等待 AI 的前文。
             if !pendingChunks.isEmpty { flushPendingBuffer() }
@@ -227,6 +227,8 @@ extension LiveSessionViewModel {
         if settings.smartTurnsEnabled {
             appendSmart(batch, plan: plan)
         } else {
+            // 基础模式仅复核 AI 在同一段音频内额外插入的换行，不跨识别结果续接。
+            if chunks.count == 1, plan != nil { batch = repairAutomaticSplits(batch) }
             segments.append(contentsOf: batch)
             for segment in batch { requestTranslation(for: segment) }
         }
@@ -242,12 +244,23 @@ extension LiveSessionViewModel {
         return sentence.last.map { ".。！？!?…।॥؟".contains($0) } ?? false
     }
 
-    /// 将分句位置映射到识别器提供的音频范围。单个识别片段内按字数估算。
+    /// 优先保留词间真实停顿，只有词级时间不完整时才按字符位置估算。
     private func sentenceTimings(
         for sentences: [String], chunks: [PendingSpeechChunk]
     ) -> [(start: TimeInterval, duration: TimeInterval)] {
-        if sentences.count == 1, chunks.count == 1, let only = chunks.first {
-            return [(only.startTime, only.duration)]
+        if chunks.count == 1, let only = chunks.first {
+            if !only.words.isEmpty {
+                var offset = 0
+                let times = sentences.compactMap { sentence -> (TimeInterval, TimeInterval)? in
+                    let length = sentence.reduce(0) { $1.isWhitespace ? $0 : $0 + 1 }
+                    let range = offset..<(offset + length)
+                    offset += length
+                    guard let span = SpeechWordTiming.span(in: only.words, covering: range) else { return nil }
+                    return (only.startTime + span.start, span.duration)
+                }
+                if times.count == sentences.count { return times }
+            }
+            if sentences.count == 1 { return [(only.startTime, only.duration)] }
         }
         // 断句可能调整空格，按可见文字在原识别文本中的顺序定位。
         let offsets = chunks.map(\.text).joined().enumerated().compactMap { offset, character in
