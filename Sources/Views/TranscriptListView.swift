@@ -196,6 +196,7 @@ private struct HistoryExport: Transferable {
 /// 单次会话详情（AI 摘要 + 分段查看 + 分享导出）
 private struct TranscriptDetailView: View {
 
+    @EnvironmentObject private var viewModel: LiveSessionViewModel
     @EnvironmentObject private var store: TranscriptStore
     @EnvironmentObject private var aiService: AIService
     /// 订阅设置变化，AI 引擎切换后摘要按钮状态即时刷新
@@ -229,7 +230,23 @@ private struct TranscriptDetailView: View {
                             .transition(.blurReplace)
                     }
                     ForEach(snapshot.segments.enumerated(), id: \.element.id) { index, segment in
-                        let previousSpeaker = index > 0 ? snapshot.segments[index - 1].speaker : nil
+                        let boundary = snapshot.continuations?.first { $0.firstSegmentID == segment.id }
+                        if let boundary {
+                            if let previous = boundary.previousSummary {
+                                DisclosureGroup("续录前的摘要") {
+                                    Text(previous)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
+                                .font(.subheadline)
+                                .padding(.horizontal, 20)
+                                .padding(.top, 16)
+                            }
+                            RecordingDivider(date: boundary.startedAt)
+                        } else if segment.startsTopic == true {
+                            Divider().padding(.horizontal, 20).padding(.top, 16)
+                        }
+                        let previousSpeaker = index > 0 && boundary == nil ? snapshot.segments[index - 1].speaker : nil
                         historyCaptionRow(
                             segment,
                             name: historySpeakerName(for: segment.speaker, in: snapshot),
@@ -265,6 +282,14 @@ private struct TranscriptDetailView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("继续识别") {
+                    guard viewModel.canContinueRecording else { return }
+                    viewModel.clearSegments()
+                    viewModel.continuation = session
+                    viewModel.selectedTab = 0
+                }
+                .disabled(!viewModel.canContinueRecording)
+                .accessibilityHint("返回实时字幕，点击录制按钮后接续当前记录")
                 summarizeButton
                 ShareLink(item: HistoryExport(sessions: [session]), preview: SharePreview("会话记录")) {
                     Image(systemName: "square.and.arrow.up")
@@ -337,7 +362,7 @@ private struct TranscriptDetailView: View {
                     summaryProgress = progress
                 }
                 withAnimation(.easeOut(duration: 0.34)) {
-                    store.update(snapshot.id) { $0.summary = summary }
+                    store.setSummary(summary, for: snapshot, overwrite: true)
                 }
                 revealSummary.toggle()
             } catch {

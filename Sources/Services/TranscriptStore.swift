@@ -8,6 +8,7 @@ final class TranscriptStore: ObservableObject {
 
     @Published private(set) var sessions: [TranscriptSession] = []
     @Published private(set) var isLoading = true
+    var onDelete: ((UUID) -> Void)?
 
     private var changedDuringLoad: Set<UUID> = []
     private var queuedWrites: [UUID: TranscriptWrite] = [:]
@@ -66,8 +67,33 @@ final class TranscriptStore: ObservableObject {
         save(updated)
     }
 
+    /// 续录期间旧译文可能刚写回，必须基于最新记录追加。原记录已删除时另存本批。
+    @discardableResult
+    func archive(_ batch: TranscriptSession, continuing parent: UUID?) -> TranscriptSession {
+        if let existing = sessions.first(where: { $0.containsRecording(batch.id) }) { return existing }
+        let record = sessions.first(where: { $0.id == parent })?.appending(batch) ?? batch
+        save(record)
+        return record
+    }
+
+    func updateSpeakerNames(_ names: [Int: String], for recordingID: UUID) {
+        guard let session = sessions.first(where: { $0.containsRecording(recordingID) }) else { return }
+        update(session.id) { record in
+            record.speakerNames = (record.speakerNames ?? [:]).merging(names) { _, latest in latest }
+        }
+    }
+
+    func setSummary(_ summary: String, for snapshot: TranscriptSession, overwrite: Bool) {
+        update(snapshot.id) { record in
+            guard record.segments.last?.id == snapshot.segments.last?.id,
+                  record.segments.count == snapshot.segments.count,
+                  overwrite || record.summary == nil else { return }
+            record.summary = summary
+        }
+    }
+
     func updateSegment(_ segmentID: UUID, in sessionID: UUID, _ change: (inout CaptionSegment) -> Void) {
-        guard let row = sessions.firstIndex(where: { $0.id == sessionID }),
+        guard let row = sessions.firstIndex(where: { $0.containsRecording(sessionID) }),
               let index = sessions[row].segments.lastIndex(where: { $0.id == segmentID }) else { return }
         var updated = sessions[row].segments[index]
         change(&updated)
@@ -89,6 +115,7 @@ final class TranscriptStore: ObservableObject {
     func delete(_ session: TranscriptSession) {
         guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         let removed = sessions.remove(at: index)
+        onDelete?(removed.id)
         if isLoading { changedDuringLoad.insert(removed.id) }
         // 后续同 ID 的保存也必须排在删除之后，不能更新删除之前的待写快照。
         queuedWrites.removeValue(forKey: removed.id)

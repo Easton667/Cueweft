@@ -74,11 +74,30 @@ final class AIService: ObservableObject {
 
     /// AI 语义断句：返回按顺序排列的完整句子；模型改写原文时返回 nil
     /// - Parameter context: 前几段已确定字幕，仅用于理解语境
-    func segmentSentences(_ text: String, context: String? = nil) async -> [String]? {
+    func segmentSentences(_ text: String, context: String?, smart: Bool) async -> SegmentationPlan? {
         guard let content = await run({ provider in
-            try await provider.segment(text, context: context)
+            try await provider.segment(text, context: context, smart: smart)
         }) else { return nil }
-        return AISegmentationParser.lines(from: content, original: text)
+        return AISegmentationParser.parse(content, original: text, smart: smart)
+    }
+
+    func conversationBrief(_ input: String) async -> String? {
+        await run { provider in
+            try await provider.summarize("用简短纪要保留话题、人物关系、已确认的术语和决定，不添加事实。\n\(input)")
+        }
+    }
+
+    func contextualTranslation(text: String, draft: String, context: String, target: String) async -> String? {
+        let prompt = """
+        目标语言：\(LanguageOption.option(for: target).displayName)
+        前文：\(context)
+        当前原文：\(text)
+        初译：\(draft)
+        """
+        guard let answer = await run({ try await $0.contextualTranslation(prompt) }),
+              let value = AITextSanitizer.plainText(answer), value != "KEEP", value != draft,
+              value.count <= max(40, draft.count * 2) else { return nil }
+        return value
     }
 
     /// 结合句子语境解释单词，输出语言取当前译文语言
@@ -131,7 +150,7 @@ final class AIService: ObservableObject {
     }
 
     private func run(_ operation: (any TextAIProviding) async throws -> String?) async -> String? {
-        guard let provider = availableProvider() else { return nil }
+        guard !Task.isCancelled, let provider = availableProvider() else { return nil }
         do {
             return try await operation(provider)
         } catch {

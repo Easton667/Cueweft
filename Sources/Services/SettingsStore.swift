@@ -20,6 +20,8 @@ final class SettingsStore: ObservableObject {
     @AppStorage("pipOriginalFontScale") private var pipOriginalFontScaleRaw = 1.0
     /// 画中画译文字号缩放
     @AppStorage("pipTranslatedFontScale") private var pipTranslatedFontScaleRaw = 1.0
+    /// 智能分段模型按需下载。
+    @AppStorage("smartTurnsEnabled") var smartTurnsEnabled = false
     /// 是否开启实时翻译（录制中可通过主按钮左侧的玻璃按钮切换）
     @AppStorage("realtimeTranslationEnabled") var realtimeTranslationEnabled = true
     /// 识别期间是否阻止屏幕自动熄灭

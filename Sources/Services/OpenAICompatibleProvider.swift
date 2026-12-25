@@ -33,12 +33,16 @@ final class OpenAICompatibleProvider: TextAIProviding {
         return AITextSanitizer.plainText(result ?? "")
     }
 
-    func segment(_ text: String, context: String?) async throws -> String? {
+    func segment(_ text: String, context: String?, smart: Bool) async throws -> String? {
         try await chat(
-            system: AISegmentationPrompt.system,
+            system: AISegmentationPrompt.system + (smart ? "\n" + AISegmentationPrompt.decision : ""),
             user: AISegmentationPrompt.userMessage(text: text, context: context),
             temperature: 0.1
         )
+    }
+
+    func contextualTranslation(_ prompt: String) async throws -> String? {
+        try await chat(system: AISegmentationPrompt.contextual, user: prompt, temperature: 0.1)
     }
 
     func analyzeSpeakerNames(_ context: String) async throws -> String? {
@@ -102,8 +106,11 @@ final class OpenAICompatibleProvider: TextAIProviding {
         )
         request.httpBody = try JSONEncoder().encode(body)
 
+        try Task.checkCancellation()
         guard canSendCaptions() else { throw URLError(.cancelled) }
         let (data, response) = try await URLSession.shared.data(for: request, delegate: APIRequestDelegate())
+        try Task.checkCancellation()
+        guard canSendCaptions() else { throw URLError(.cancelled) }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }

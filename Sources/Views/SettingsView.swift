@@ -64,6 +64,23 @@ struct SettingsView: View {
                 get: { settings.realtimeTranslationEnabled },
                 set: { viewModel.setRealtimeTranslationEnabled($0) }
             ))
+            Toggle("智能分段与续接", isOn: Binding(
+                get: { settings.smartTurnsEnabled },
+                set: { enabled in
+                    settings.smartTurnsEnabled = enabled
+                    settings.objectWillChange.send()
+                    if enabled { viewModel.turns.prepare() } else { viewModel.turns.disable() }
+                }
+            ))
+            .disabled(viewModel.state == .listening)
+            if settings.smartTurnsEnabled {
+                HStack {
+                    Text(viewModel.turns.status).font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                    if viewModel.turns.preparing { ProgressView().controlSize(.small) }
+                    if viewModel.turns.failed { Button("重试") { viewModel.turns.prepare() } }
+                }
+            }
             Toggle("识别时保持屏幕常亮", isOn: Binding(
                 get: { settings.keepScreenOnWhileRecognizing },
                 set: { settings.keepScreenOnWhileRecognizing = $0 }
@@ -71,7 +88,7 @@ struct SettingsView: View {
         } header: {
             Text("实时字幕")
         } footer: {
-            Text("语音识别在设备端运行。")
+            Text("智能分段首次开启需下载约 18 MB，音频在本机分析。使用已授权的自定义 AI 时，会发送相关字幕上下文以判断续接、话题和译文。")
         }
     }
 
@@ -237,7 +254,7 @@ struct SettingsView: View {
             }
         Toggle("同意向该地址发送字幕文本", isOn: $settings.hasAIAPIConsent)
             .disabled(!settings.isAPIConfigured)
-        Text("断句、摘要、润色、查词和姓名推断会把相关字幕文本发送到你填写的地址。服务方的条款和隐私政策适用。")
+        Text("断句、摘要、润色、查词和姓名推断会把相关字幕文本发送到你填写的地址。智能续接还可能包含历史摘要、译文与称呼。服务方的条款和隐私政策适用。")
             .font(.footnote)
             .foregroundStyle(.secondary)
     }

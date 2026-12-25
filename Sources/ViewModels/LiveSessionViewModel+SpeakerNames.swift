@@ -31,6 +31,7 @@ extension LiveSessionViewModel {
     /// 说话人分离往往晚于文字结果。补齐最近字幕的说话人，再让 AI 读同一段对话。
     func updateCaptionSpeakers() {
         guard settings.speakerDiarizationExperiment, state == .listening else { return }
+        restoreSpeakerBoundaries()
         for index in segments.indices.suffix(32) {
             let segment = segments[index]
             guard let speaker = speakerDiarization.speaker(
@@ -111,10 +112,10 @@ extension LiveSessionViewModel {
         let ids = Set(lines.map(\.segmentID))
         let assignments = Dictionary(uniqueKeysWithValues: segments.lazy
             .filter { ids.contains($0.id) }
-            .map { ($0.id, $0.speaker?.number) })
+            .map { ($0.id, $0) })
         return lines.allSatisfy { line in
-            guard let number = assignments[line.segmentID] else { return false }
-            return number == line.speaker
+            guard let row = assignments[line.segmentID] else { return false }
+            return row.speaker?.number == line.speaker && String(row.originalText.suffix(180)) == line.text
         }
     }
 
@@ -127,6 +128,6 @@ extension LiveSessionViewModel {
         }
         guard names != speakerNames else { return }
         speakerNames = names
-        transcriptStore.update(recordingID) { $0.speakerNames = names }
+        transcriptStore.updateSpeakerNames(names, for: recordingID)
     }
 }

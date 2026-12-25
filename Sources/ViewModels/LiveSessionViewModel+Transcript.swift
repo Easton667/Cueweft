@@ -7,6 +7,7 @@ extension LiveSessionViewModel {
         speechRecognizer.discardPreview()
         resetSpeakerNameAnalysis()
         resetPendingBuffer()
+        conversation.reset()
         clearCaptionRows()
         if state == .listening {
             for task in translationTasks.values { task.cancel() }
@@ -18,11 +19,12 @@ extension LiveSessionViewModel {
     }
 
     /// AI 润色结果回填到对应字幕片段
-    func applyPolishedText(_ text: String, to segmentID: UUID, in recordingID: UUID) {
+    func applyPolishedText(_ text: String, to segmentID: UUID, original: String, in recordingID: UUID) {
         if sessionID == recordingID, let index = segments.lastIndex(where: { $0.id == segmentID }) {
+            guard segments[index].originalText == original else { return }
             segments[index].translation.polish(text)
         }
-        transcriptStore.updateSegment(segmentID, in: recordingID) { $0.polishedText = text }
+        transcriptStore.updateSegment(segmentID, in: recordingID) { if $0.originalText == original { $0.polishedText = text } }
     }
 
     /// 接入 SwiftUI translationTask 提供的系统翻译会话
@@ -97,7 +99,11 @@ extension LiveSessionViewModel {
             commitSentences(CaptionText.sentences(in: trimmed), from: [chunk])
             return
         }
-        if pendingChunks.isEmpty, Self.endsWithSentenceMark(trimmed) {
+        // 已有前文时，系统补上的句号也需要参与语义判断。
+        let needsDecision = settings.smartTurnsEnabled && (
+            !segments.isEmpty || continuation != nil || trimmed.count > 60 || CaptionText.sentences(in: trimmed).count > 1
+        )
+        if pendingChunks.isEmpty, !needsDecision, Self.endsWithSentenceMark(trimmed) {
             commitSentences(CaptionText.sentences(in: trimmed), from: [chunk])
             return
         }
@@ -120,7 +126,7 @@ extension LiveSessionViewModel {
 
         // 从最早一条开始计时。连续到达的新片段和上一批 AI 耗时都计入等待窗口。
         let deadline = first.receivedAt.advanced(by: .milliseconds(120))
-        let sendNow = pendingChunks.count >= 4 || Self.endsWithSentenceMark(pendingText)
+        let sendNow = settings.smartTurnsEnabled || pendingChunks.count >= 4 || Self.endsWithSentenceMark(pendingText)
         if !sendNow, segmentationTask != nil { return }
         segmentationTask?.cancel()
         segmentationTask = Task { [weak self] in
@@ -134,26 +140,33 @@ extension LiveSessionViewModel {
 
     private func segmentAndCommitPending() async {
         isSegmentingPending = true
-        let chunks = pendingChunks
+        let smart = settings.smartTurnsEnabled
+        // 不将不同时间段或说话人的待处理发言预先拼在一起。
+        let chunks = smart ? Array(pendingChunks.prefix(1)) : pendingChunks
         guard let batchID = chunks.first?.id else {
             isSegmentingPending = false
             return
         }
-        let original = pendingText
-        let context = recentSegmentContext.isEmpty ? nil : recentSegmentContext.joined(separator: "\n")
+        let original = CaptionText.join(chunks.map(\.text))
+        let context = segmentationContext
+        let deadline = chunks[0].receivedAt.advanced(by: .milliseconds(smart ? 950 : 770))
+        guard ContinuousClock().now < deadline else {
+            finishPendingSegmentation(chunks, plan: nil, original: original)
+            return
+        }
         segmentationDeadlineTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(650))
+            try? await ContinuousClock().sleep(until: deadline)
             guard let self, !Task.isCancelled, self.pendingChunks.first?.id == batchID else { return }
             self.segmentationTask?.cancel()
-            self.finishPendingSegmentation(chunks, sentences: nil, original: original)
+            self.finishPendingSegmentation(chunks, plan: nil, original: original)
         }
 
-        let sentences = await aiService.segmentSentences(original, context: context)
+        let plan = await aiService.segmentSentences(original, context: context, smart: smart)
         guard !Task.isCancelled else { return }
-        finishPendingSegmentation(chunks, sentences: sentences, original: original)
+        finishPendingSegmentation(chunks, plan: plan, original: original)
     }
 
-    private func finishPendingSegmentation(_ chunks: [PendingSpeechChunk], sentences: [String]?, original: String) {
+    private func finishPendingSegmentation(_ chunks: [PendingSpeechChunk], plan: SegmentationPlan?, original: String) {
         // 超时兜底、清空或停止后，旧模型响应不可移走下一批字幕。
         guard isSegmentingPending, !chunks.isEmpty, pendingChunks.count >= chunks.count,
               pendingChunks.first?.id == chunks.first?.id else { return }
@@ -164,7 +177,7 @@ extension LiveSessionViewModel {
 
         pendingChunks.removeFirst(chunks.count)
         pendingText = CaptionText.join(pendingChunks.map(\.text))
-        commitSentences(sentences ?? CaptionText.sentences(in: original), from: chunks)
+        commitSentences(plan?.lines ?? CaptionText.sentences(in: original), from: chunks, plan: plan)
         schedulePendingSegmentation()
     }
 
@@ -172,7 +185,11 @@ extension LiveSessionViewModel {
     func flushPendingBuffer() {
         let chunks = takePendingChunks()
         guard !chunks.isEmpty else { return }
-        commitSentences(CaptionText.sentences(in: CaptionText.join(chunks.map(\.text))), from: chunks)
+        if settings.smartTurnsEnabled {
+            for chunk in chunks { commitSentences(CaptionText.sentences(in: chunk.text), from: [chunk]) }
+        } else {
+            commitSentences(CaptionText.sentences(in: CaptionText.join(chunks.map(\.text))), from: chunks)
+        }
     }
 
     func resetPendingBuffer() {
@@ -193,7 +210,7 @@ extension LiveSessionViewModel {
     }
 
     /// 一次断句只发布一次列表变化，浮窗直接显示最新内容。
-    private func commitSentences(_ sentences: [String], from chunks: [PendingSpeechChunk]) {
+    private func commitSentences(_ sentences: [String], from chunks: [PendingSpeechChunk], plan: SegmentationPlan? = nil) {
         let timings = sentenceTimings(for: sentences, chunks: chunks)
         var batch: [LiveCaptionSegment] = []
         for (sentence, timing) in zip(sentences, timings) {
@@ -206,14 +223,16 @@ extension LiveSessionViewModel {
                 originalText: text, startTime: timing.start, duration: timing.duration, speaker: speaker
             )))
         }
-        guard let latest = batch.last else { return }
-        segments.append(contentsOf: batch)
-        recentSegmentContext.append(contentsOf: batch.suffix(3).map(\.originalText))
-        if recentSegmentContext.count > 3 {
-            recentSegmentContext.removeFirst(recentSegmentContext.count - 3)
+        guard !batch.isEmpty else { return }
+        if settings.smartTurnsEnabled {
+            appendSmart(batch, plan: plan)
+        } else {
+            segments.append(contentsOf: batch)
+            for segment in batch { requestTranslation(for: segment) }
         }
+        recentSegmentContext = segments.suffix(3).map(\.originalText)
+        guard let latest = segments.last else { return }
         updateVisuals(original: liveDisplayText.isEmpty ? latest.originalText : liveDisplayText, translated: nil)
-        for segment in batch { requestTranslation(for: segment) }
         scheduleSpeakerNameAnalysis()
     }
 
@@ -265,16 +284,19 @@ extension LiveSessionViewModel {
     }
 
     func retryTranslation(for segment: LiveCaptionSegment) {
-        guard segments.contains(where: { $0.id == segment.id }) else { return }
+        guard segments.contains(where: { $0.translation === segment.translation }) else { return }
         requestTranslation(for: segment)
     }
 
     /// 自动翻译和手动重试走同一路径，只把结果回填到原有会话和字幕。
-    private func requestTranslation(for segment: LiveCaptionSegment) {
+    func requestTranslation(for segment: LiveCaptionSegment, context: String = "", keeping previous: String? = nil) {
         let segmentID = segment.id
         guard settings.realtimeTranslationEnabled, translationTasks[segmentID] == nil else { return }
-        segment.translation.begin()
-
+        segment.translation.begin(keeping: previous)
+        let token = UUID()
+        let contextID = conversation.contextID
+        conversation.translationTokens[segmentID] = token
+        let target = targetIdentifier
         let recordingID = sessionID
         let pair = TranslationLanguagePair(
             source: Locale.Language(identifier: sourceIdentifier),
@@ -283,15 +305,26 @@ extension LiveSessionViewModel {
         translationTasks[segmentID] = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
             defer {
-                self.translationTasks.removeValue(forKey: segmentID)
-                // 录制结束后，最后一个请求完成才需要解除语言对锁定。
-                if self.state != .listening, self.sessionID == recordingID, self.translationTasks.isEmpty {
-                    self.objectWillChange.send()
+                if self.conversation.translationTokens[segmentID] == token {
+                    self.conversation.translationTokens.removeValue(forKey: segmentID)
+                    self.translationTasks.removeValue(forKey: segmentID)
+                    if self.state != .listening, self.translationTasks.isEmpty { self.objectWillChange.send() }
                 }
             }
-            let result = await self.translationService.translate(segment.originalText, for: pair)
+            let result = await self.translationService.translate(segment.originalText, for: pair, contextual: !context.isEmpty)
             guard !Task.isCancelled else { return }
             self.applyTranslation(result, to: segment, in: recordingID)
+            // 先显示系统首译。只有语义分析指出歧义时才结合上下文校正，不写入逐句缓存。
+            guard !context.isEmpty, let result, self.settings.smartTurnsEnabled,
+                  self.conversation.contextID == contextID, self.sessionID == recordingID,
+                  self.settings.realtimeTranslationEnabled, pair.source != pair.target,
+                  let refined = await self.aiService.contextualTranslation(
+                    text: segment.originalText, draft: result, context: context, target: target
+                  ), !Task.isCancelled, self.conversation.contextID == contextID,
+                  self.conversation.translationTokens[segmentID] == token,
+                  self.settings.smartTurnsEnabled, self.settings.realtimeTranslationEnabled,
+                  segment.translation.content.polished == nil else { return }
+            self.applyTranslation(refined, to: segment, in: recordingID)
         }
     }
 
@@ -302,6 +335,8 @@ extension LiveSessionViewModel {
            liveDisplayText.isEmpty, !isRecognitionPaused {
             updateVisuals(original: segment.originalText, translated: segment.translation.content.text)
         }
-        transcriptStore.updateSegment(segment.id, in: recordingID) { $0.translatedText = text }
+        transcriptStore.updateSegment(segment.id, in: recordingID) {
+            if $0.originalText == segment.originalText { $0.translatedText = text }
+        }
     }
 }

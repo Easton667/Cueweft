@@ -5,6 +5,9 @@ struct CaptionSegment: Identifiable, Codable, Hashable {
     let id: UUID
     /// 语音识别得到的原始文本
     let originalText: String
+    /// 续接后仍保留各识别片段的原文、时间和 ID，允许稍后按说话人拆回。
+    var fragments: [SpeechFragment]?
+    var startsTopic: Bool?
     /// 翻译后的文本（翻译尚未完成时为 nil）
     var translatedText: String?
     /// AI 润色后的译文（未润色时为 nil）
@@ -19,6 +22,16 @@ struct CaptionSegment: Identifiable, Codable, Hashable {
     let duration: TimeInterval?
     /// 生成时间
     let createdAt: Date
+
+    func shifted(by offset: TimeInterval) -> CaptionSegment {
+        var copy = CaptionSegment(id: id, originalText: originalText, translatedText: translatedText,
+                                  startTime: startTime + offset, duration: duration, createdAt: createdAt,
+                                  speaker: speaker)
+        copy.polishedText = polishedText
+        copy.startsTopic = startsTopic
+        copy.fragments = fragments?.map { $0.shifted(by: offset) }
+        return copy
+    }
 
     init(
         id: UUID = UUID(),

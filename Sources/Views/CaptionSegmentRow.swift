@@ -20,6 +20,14 @@ struct CaptionSegmentRow: View {
             return nil
         }
 
+        var revealsEdits: Bool {
+            switch self {
+            case .preview: return true
+            case let .live(row): return row.fragments != nil
+            case .history: return false
+            }
+        }
+
         @MainActor var translation: CaptionTranslationContent {
             switch self {
             case let .preview(_, showHint):
@@ -45,7 +53,10 @@ struct CaptionSegmentRow: View {
         let original = source.original
         let accent = CaptionSpeakerStyle.lineColor(for: speaker)
         VStack(alignment: .leading, spacing: 6) {
-            CaptionOriginalLine(text: original, draft: source.draft, onWordTap: source.draft == nil ? onWordTap : nil)
+            CaptionOriginalLine(
+                text: original, source: source,
+                onWordTap: source.draft == nil ? onWordTap : nil
+            )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .captionAccentLine(accent, isVisible: !showsTranslation)
                 .contentShape(Rectangle())
@@ -69,7 +80,7 @@ struct CaptionSegmentRow: View {
             TextSelectionSheet(
                 request: request,
                 polishTitle: translation.polished == nil ? "AI 润色译文" : "重新润色",
-                onPolish: showsTranslation && translation.text != nil ? onPolishRequest : nil
+                onPolish: showsTranslation && translation.translated != nil ? onPolishRequest : nil
             )
         }
     }
@@ -83,11 +94,11 @@ private struct CaptionOriginalLine: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reveal: LiveCaptionReveal
 
-    init(text: String, draft: CaptionDraft?, onWordTap: ((String, String) -> Void)?) {
+    init(text: String, source: CaptionSegmentRow.Source, onWordTap: ((String, String) -> Void)?) {
         self.text = text
-        self.live = draft != nil
+        self.live = source.revealsEdits
         self.onWordTap = onWordTap
-        _reveal = State(initialValue: LiveCaptionReveal(visibleText: text, startedAt: draft?.appearedAt))
+        _reveal = State(initialValue: LiveCaptionReveal(visibleText: text, startedAt: source.draft?.appearedAt))
     }
 
     var body: some View {

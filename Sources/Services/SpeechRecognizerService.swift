@@ -8,18 +8,13 @@ import Speech
 @MainActor
 final class SpeechRecognizerService: SpeechRecognizing {
 
-    // MARK: - 配置
-
     var locale: Locale = Locale(identifier: "zh-Hans")
-
-    // MARK: - 回调
 
     var onFinalSegment: ((_ text: String, _ startTime: TimeInterval, _ duration: TimeInterval) -> Void)?
     var onPartialUpdate: ((_ text: String) -> Void)?
+    var onAnalysisBuffer: (@Sendable (AVAudioPCMBuffer, TimeInterval) -> Void)?
     var onMicrophoneBuffer: ((AVAudioPCMBuffer) -> Void)?
     var onError: ((_ message: String) -> Void)?
-
-    // MARK: - 识别会话
 
     private let audioEngine = AVAudioEngine()
     private var analyzer: SpeechAnalyzer?
@@ -103,11 +98,13 @@ final class SpeechRecognizerService: SpeechRecognizing {
             isTapInstalled = false
         }
         let micHandler = onMicrophoneBuffer
+        let monitor = onAnalysisBuffer
         // 按输入采样率请求约 40 ms 的音频块，系统可按硬件调整实际回调大小。
         let tapFrames = AVAudioFrameCount(min(4096, max(512, format.sampleRate * 0.04)))
         inputNode.installTap(onBus: 0, bufferSize: tapFrames, format: format) { buffer, _ in
             guard let converted = convertSpeechPCM(buffer, using: converter, to: targetFormat) else { return }
             continuation?.yield(AnalyzerInput(buffer: converted))
+            monitor?(converted, 0)
             micHandler?(converted)
         }
         isTapInstalled = true
@@ -201,11 +198,14 @@ final class SpeechRecognizerService: SpeechRecognizing {
         // 重采样在后台串行队列完成，保持音频顺序且不阻塞主线程
         guard pendingConversion.wait(timeout: .now()) == .success else { return }
         let converterBox = externalConverterBox
+        let monitor = onAnalysisBuffer
+        let offset = analysisTimeOffset
         externalAudioQueue.async { [pendingConversion] in
             defer { pendingConversion.signal() }
             autoreleasepool {
                 guard let converted = converterBox.convert(buffer, to: targetFormat) else { return }
                 continuation.yield(AnalyzerInput(buffer: converted))
+                monitor?(converted, offset)
             }
         }
     }

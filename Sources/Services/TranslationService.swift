@@ -19,7 +19,7 @@ protocol TextTranslating: AnyObject {
     /// 会话结束（translationTask 被取消）时释放；令牌不匹配说明已换成新会话
     func detach(token: Int)
     /// 翻译单条文本；失败时返回 nil（界面回退为仅显示原文）
-    func translate(_ text: String, for pair: TranslationLanguagePair) async -> String?
+    func translate(_ text: String, for pair: TranslationLanguagePair, contextual: Bool) async -> String?
 }
 
 /// 基于系统 Translation 框架的实现。
@@ -31,6 +31,7 @@ final class TranslationService: TextTranslating {
     private struct PendingItem {
         let text: String
         let pair: TranslationLanguagePair
+        let contextual: Bool
         var waiters: [UUID: CheckedContinuation<String?, Never>]
         var enqueuedAt = ContinuousClock().now
 
@@ -117,11 +118,11 @@ final class TranslationService: TextTranslating {
         }
     }
 
-    func translate(_ text: String, for pair: TranslationLanguagePair) async -> String? {
+    func translate(_ text: String, for pair: TranslationLanguagePair, contextual: Bool = false) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !Task.isCancelled, !trimmed.isEmpty, requestedPair == nil || requestedPair == pair else { return nil }
         if pair.source == pair.target { return trimmed }
-        if let hit = recentTranslations.object(forKey: trimmed as NSString) { return hit as String }
+        if !contextual, let hit = recentTranslations.object(forKey: trimmed as NSString) { return hit as String }
         #if CUEWEFT_DIAGNOSTICS
         let started = ContinuousClock().now
         #endif
@@ -132,7 +133,7 @@ final class TranslationService: TextTranslating {
                     continuation.resume(returning: nil)
                     return
                 }
-                enqueue(trimmed, for: pair, id: id, continuation: continuation)
+                enqueue(trimmed, for: pair, id: id, contextual: contextual, continuation: continuation)
             }
         } onCancel: {
             Task { @MainActor [weak self] in self?.cancelWaiter(id) }
@@ -144,22 +145,22 @@ final class TranslationService: TextTranslating {
     }
 
     private func enqueue(
-        _ text: String, for pair: TranslationLanguagePair, id: UUID,
+        _ text: String, for pair: TranslationLanguagePair, id: UUID, contextual: Bool,
         continuation: CheckedContinuation<String?, Never>
     ) {
         // 同一原文可以供多个气泡等待，取消某个气泡时不影响其他气泡。
-        if let index = activeItems.firstIndex(where: { $0?.text == text && $0?.pair == pair }),
+        if !contextual, let index = activeItems.firstIndex(where: { $0?.contextual == false && $0?.text == text && $0?.pair == pair }),
            let item = activeItems[index], item.waiters.count < 8 {
             activeItems[index]?.waiters[id] = continuation
             return
         }
-        if let index = pendingItems.firstIndex(where: { $0.text == text && $0.pair == pair }),
+        if !contextual, let index = pendingItems.firstIndex(where: { !$0.contextual && $0.text == text && $0.pair == pair }),
            pendingItems[index].waiters.count < 8 {
             pendingItems[index].waiters[id] = continuation
             return
         }
         if pendingItems.count >= Self.pendingLimit { pendingItems.removeFirst().finish(nil) }
-        pendingItems.append(PendingItem(text: text, pair: pair, waiters: [id: continuation]))
+        pendingItems.append(PendingItem(text: text, pair: pair, contextual: contextual, waiters: [id: continuation]))
         scheduleExpiryIfNeeded()
         processNextIfIdle()
     }
@@ -288,7 +289,7 @@ final class TranslationService: TextTranslating {
             sessionHasResponded = true
             monitorProgress(token: sessionToken)
         }
-        if let result, !result.isEmpty, item.text.utf8.count <= 512, result.utf8.count <= 1024 {
+        if !item.contextual, let result, !result.isEmpty, item.text.utf8.count <= 512, result.utf8.count <= 1024 {
             recentTranslations.setObject(result as NSString, forKey: item.text as NSString)
         }
         item.finish(result)

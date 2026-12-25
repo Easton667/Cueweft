@@ -87,8 +87,14 @@ extension LiveSessionViewModel {
     func startNewSessionContext() {
         sessionID = UUID()
         sessionStart = Date()
-        sourceIdentifier = settings.sourceLanguageIdentifier
-        targetIdentifier = settings.targetLanguageIdentifier
+        if let selected = continuation {
+            continuation = transcriptStore.sessions.first { $0.id == selected.id }
+        }
+        sourceIdentifier = continuation?.sourceLanguageIdentifier ?? settings.sourceLanguageIdentifier
+        targetIdentifier = continuation?.targetLanguageIdentifier ?? settings.targetLanguageIdentifier
+        conversation.reset(previous: settings.smartTurnsEnabled ? continuation : nil,
+                           includeNames: settings.speakerNameRecognitionEnabled)
+        if audioSourceMode == .microphone { startTurnAnalysis() }
         preparePictureInPicture()
     }
 
@@ -98,7 +104,7 @@ extension LiveSessionViewModel {
         let recordingID = sessionID
         Task { [weak self] in
             guard let self, self.state == .listening, self.sessionID == recordingID else { return }
-            await self.speakerDiarization.start(sessionStart: self.sessionStart)
+            await self.speakerDiarization.start(sessionStart: self.sessionStart, firstSpeaker: self.continuation?.nextSpeakerNumber ?? 1)
         }
     }
 
@@ -205,8 +211,10 @@ extension LiveSessionViewModel {
     }
 
     func archiveCurrentSession() {
+        let parentID = continuation?.id
+        continuation = nil
         guard !segments.isEmpty else { return }
-        let snapshot = TranscriptSession(
+        let batch = TranscriptSession(
             id: sessionID,
             startedAt: sessionStart,
             endedAt: Date(),
@@ -215,15 +223,13 @@ extension LiveSessionViewModel {
             segments: segments.map(\.snapshot),
             speakerNames: settings.speakerNameRecognitionEnabled && !speakerNames.isEmpty ? speakerNames : nil
         )
-        transcriptStore.save(snapshot)
+        let snapshot = transcriptStore.archive(batch, continuing: parentID)
         guard settings.recordTitleStyle == .aiTitle, aiService.isAvailable else { return }
 
         Task { [weak self] in
             guard let self,
                   let summary = try? await self.aiService.summarize(session: snapshot) else { return }
-            self.transcriptStore.update(snapshot.id) { record in
-                if record.summary == nil { record.summary = summary }
-            }
+            self.transcriptStore.setSummary(summary, for: snapshot, overwrite: false)
         }
     }
 }

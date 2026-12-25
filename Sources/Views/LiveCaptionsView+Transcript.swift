@@ -86,6 +86,30 @@ extension LiveCaptionsView {
         let showPlaceholder = !viewModel.hasLivePreview && (viewModel.state == .listening
             || (viewModel.audioSourceMode == .systemAudio && viewModel.isWaitingForBroadcast))
         return VStack(spacing: 0) {
+            if let previous = viewModel.continuation {
+                LazyVStack(spacing: 0) {
+                    ForEach(previous.segments.enumerated(), id: \.element.id) { index, segment in
+                        let previousSpeaker = index > 0 ? previous.segments[index - 1].speaker : nil
+                        CaptionSegmentRow(
+                            source: .history(segment),
+                            showsTranslation: settings.realtimeTranslationEnabled,
+                            onWordTap: { word, sentence in
+                                wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
+                            },
+                            speaker: segment.speaker
+                        )
+                        .captionRow(
+                            speaker: segment.speaker,
+                            name: settings.speakerNameRecognitionEnabled
+                                ? segment.speaker.flatMap { previous.speakerNames?[$0.number] } : nil,
+                            after: previousSpeaker, hasPrevious: index > 0
+                        )
+                    }
+                }
+                if viewModel.state == .listening {
+                    RecordingDivider(date: viewModel.sessionStart)
+                }
+            }
             // 字幕按时间顺序追加。预览转定稿时沿用同一位置，清空或换场才重置行身份。
             LazyVStack(spacing: 0) {
                 ForEach(0..<count, id: \.self) { index in
@@ -171,14 +195,15 @@ extension LiveCaptionsView {
             speaker: speaker
         )
         .captionRow(speaker: speaker, name: inferredName(for: speaker), after: previousSpeaker, hasPrevious: index > 0)
+        .padding(.top, segment?.startsTopic == true ? 14 : 0)
         .transition(.identity)
     }
 
     private func polish(_ segment: CaptionSegment) {
         let recordingID = viewModel.sessionID
         Task {
-            guard let polished = await aiService.polish(segment: segment) else { return }
-            viewModel.applyPolishedText(polished, to: segment.id, in: recordingID)
+            guard let polished = await aiService.polish(segment: segment, targetLanguage: viewModel.targetIdentifier) else { return }
+            viewModel.applyPolishedText(polished, to: segment.id, original: segment.originalText, in: recordingID)
         }
     }
 }

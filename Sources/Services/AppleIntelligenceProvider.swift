@@ -27,12 +27,17 @@ final class AppleIntelligenceProvider: TextAIProviding {
         return AITextSanitizer.plainText(response.content)
     }
 
-    func segment(_ text: String, context: String?) async throws -> String? {
-        let response = try await makeSegmentationSession().respond(
+    func segment(_ text: String, context: String?, smart: Bool) async throws -> String? {
+        let response = try await makeSegmentationSession(smart: smart).respond(
             to: AISegmentationPrompt.userMessage(text: text, context: context),
             options: GenerationOptions(temperature: 0.1)
         )
         return response.content
+    }
+
+    func contextualTranslation(_ prompt: String) async throws -> String? {
+        let session = LanguageModelSession(instructions: Instructions { AISegmentationPrompt.contextual })
+        return try await session.respond(to: prompt, options: GenerationOptions(temperature: 0.1)).content
     }
 
     func analyzeSpeakerNames(_ context: String) async throws -> String? {
@@ -73,10 +78,10 @@ final class AppleIntelligenceProvider: TextAIProviding {
         )
     }
 
-    private func makeSegmentationSession() -> LanguageModelSession {
+    private func makeSegmentationSession(smart: Bool) -> LanguageModelSession {
         LanguageModelSession(
             instructions: Instructions {
-                AISegmentationPrompt.system
+                AISegmentationPrompt.system + (smart ? "\n" + AISegmentationPrompt.decision : "")
             }
         )
     }

@@ -47,7 +47,7 @@ final class SpeakerDiarizationService: ObservableObject {
     private var modelDownloadError: String?
 
     /// 每场录制持有独立引擎，模型加载完成时核对录制是否仍有效。
-    func start(sessionStart: Date?) async {
+    func start(sessionStart: Date?, firstSpeaker: Int = 1) async {
         guard engine == nil else { return }
         let engine = SpeakerDiarizationEngine()
         self.engine = engine
@@ -58,6 +58,7 @@ final class SpeakerDiarizationService: ObservableObject {
             self.apply(update)
         }
         resetSessionMetrics()
+        nextSpeakerIndex = firstSpeaker
         statusText = "下载/加载本地模型…"
         await prepareModel()
         guard self.engine === engine else { return }

@@ -135,6 +135,7 @@ extension LiveSessionViewModel {
             speechRecognizer.stop()
             flushPendingBuffer()
             resetPartialPreview()
+            stopTurnAnalysis()
             speakerDiarization.interruptStream()
             resetExternalRecognitionRetry()
         } else {
@@ -291,6 +292,7 @@ extension LiveSessionViewModel {
             )
             guard !Task.isCancelled else { return }
             self.speechRecognizer.locale = Locale(identifier: self.sourceIdentifier)
+            self.startTurnAnalysis()
             await self.speechRecognizer.startExternalAudio(sessionStartedAt: self.sessionStart)
             guard !Task.isCancelled else { return }
             self.finishExternalRecognitionStart()

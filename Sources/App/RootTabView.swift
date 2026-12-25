@@ -12,14 +12,14 @@ struct RootTabView: View {
 
     var body: some View {
         let pair = languagePair
-        return TabView {
-            Tab("实时字幕", systemImage: "captions.bubble") {
+        return TabView(selection: $viewModel.selectedTab) {
+            Tab("实时字幕", systemImage: "captions.bubble", value: 0) {
                 LiveCaptionsView()
             }
-            Tab("历史", systemImage: "list.bullet.rectangle") {
+            Tab("历史", systemImage: "list.bullet.rectangle", value: 1) {
                 TranscriptListView()
             }
-            Tab("设置", systemImage: "gearshape") {
+            Tab("设置", systemImage: "gearshape", value: 2) {
                 SettingsView()
             }
         }

@@ -7,9 +7,11 @@ struct CaptionTranslationContent: Equatable {
 
     var translated: String?
     var polished: String?
+    /// 仅在续句重译期间显示上一句的译文，不写入快照和历史。
+    var provisional: String?
     var status: Status = .idle
     var startedAt: ContinuousClock.Instant?
-    var text: String? { polished ?? translated }
+    var text: String? { polished ?? translated ?? provisional }
 }
 
 @Observable
@@ -20,12 +22,16 @@ final class LiveCaptionTranslation {
         content = CaptionTranslationContent(translated: segment.translatedText, polished: segment.polishedText)
     }
 
-    func begin() {
-        content.status = .pending
+    func begin(keeping previous: String? = nil) {
+        var next = content
+        next.provisional = previous
+        next.status = .pending
+        content = next
     }
 
     func complete(_ text: String?, at now: ContinuousClock.Instant = ContinuousClock().now) {
         var next = content
+        next.provisional = nil
         if let text, !text.isEmpty {
             next.translated = text
             next.status = .idle
@@ -49,6 +55,9 @@ struct LiveCaptionSegment: Identifiable {
     private var source: CaptionSegment
     let translation: LiveCaptionTranslation
     var id: UUID { source.id }
+    var fragments: [SpeechFragment]? { source.fragments }
+    mutating func markTopic() { source.startsTopic = true }
+    var startsTopic: Bool { source.startsTopic == true }
     var originalText: String { source.originalText }
     var startTime: TimeInterval { source.startTime }
     var duration: TimeInterval? { source.duration }

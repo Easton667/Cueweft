@@ -33,15 +33,26 @@ jobs:
           "$RUNNER_TEMP/cueweft-audio"
           xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos26.0" \
             Sources/Models/CaptionSpeaker.swift Sources/Models/CaptionSegment.swift \
+            Sources/Models/ConversationBoundary.swift Sources/Models/CaptionText.swift \
             Sources/Models/TranscriptSession.swift Sources/Services/TranscriptStore.swift \
             Sources/Services/TranslationService.swift Tests/HistoryRegression.swift -o "$RUNNER_TEMP/cueweft-history"
           "$RUNNER_TEMP/cueweft-history"
           xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos26.0" \
             Sources/Models/CaptionSpeaker.swift Sources/Models/CaptionSegment.swift \
-            Sources/Models/LiveCaptionSegment.swift Sources/Models/CaptionText.swift \
+            Sources/Models/ConversationBoundary.swift Sources/Models/CaptionText.swift \
+            Sources/Models/LiveCaptionSegment.swift Sources/Models/TranscriptSession.swift \
+            Sources/Services/ConversationMemory.swift \
             Sources/Services/SpeechPreviewBuffer.swift \
             Sources/Views/LiveCaptionReveal.swift Tests/SpeechPreviewRegression.swift -o "$RUNNER_TEMP/cueweft-preview"
           "$RUNNER_TEMP/cueweft-preview"
+
+      - name: 诊断版验证停顿模型加载和推理
+        if: ${{ inputs.diagnostics }}
+        run: |
+          xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos26.0" \
+            Sources/Services/ExternalAudioConverter.swift Sources/Services/TurnAudioWorker.swift \
+            Sources/Services/TurnModelFiles.swift Tests/TurnModelRegression.swift -o "$RUNNER_TEMP/cueweft-turns"
+          "$RUNNER_TEMP/cueweft-turns"
 
       - name: Generate Xcode project
         run: |

@@ -24,7 +24,17 @@ extension LiveCaptionsView {
                     .onTapGesture { viewModel.dismissInfoMessage() }
             }
 
-            if viewModel.state == .listening,
+            if viewModel.continuation != nil, viewModel.canContinueRecording {
+                HStack {
+                    Text("点击录制，接续上方会话")
+                    Button("取消") { viewModel.continuation = nil }
+                }
+                .font(.footnote)
+                .padding(12)
+                .glassEffect(.regular, in: Capsule())
+            }
+
+            if viewModel.state == .listening, viewModel.continuation == nil,
                settings.sourceLanguageIdentifier != viewModel.sourceIdentifier ||
                settings.targetLanguageIdentifier != viewModel.targetIdentifier {
                 Text("新语言将在下次识别时生效")

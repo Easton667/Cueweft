@@ -55,17 +55,23 @@ extension LiveCaptionsView {
     /// 语言切换：源语言、目标语言各一块液态玻璃胶囊，中间箭头保持透明可点击对换
     private var languageControls: some View {
         HStack(spacing: 2) {
-            sourceLanguageMenu
-            Image(systemName: "arrow.left.arrow.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
-                .onTapGesture { swapLanguages() }
-                .accessibilityLabel("对换语言")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { swapLanguages() }
-            targetLanguageMenu
+            if let previous = viewModel.continuation {
+                languageChip(LanguageOption.option(for: previous.sourceLanguageIdentifier).displayName)
+                Image(systemName: "arrow.right").font(.caption)
+                languageChip(LanguageOption.option(for: previous.targetLanguageIdentifier).displayName)
+            } else {
+                sourceLanguageMenu
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+                    .onTapGesture { swapLanguages() }
+                    .accessibilityLabel("对换语言")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { swapLanguages() }
+                targetLanguageMenu
+            }
         }
     }
 

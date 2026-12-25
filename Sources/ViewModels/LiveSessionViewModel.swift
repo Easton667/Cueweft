@@ -96,6 +96,12 @@ final class LiveSessionViewModel: ObservableObject {
 
     // MARK: - 会话上下文
 
+    @Published var selectedTab = 0
+    @Published var continuation: TranscriptSession?
+    var canContinueRecording: Bool { state != .listening && microphoneStartTask == nil }
+    let turns = TurnDetection()
+    var topicDetector = TopicDetector()
+    var conversation = ConversationMemory()
     var sessionID = UUID()
     var sessionStart = Date()
     var sourceIdentifier = ""
@@ -162,6 +168,13 @@ final class LiveSessionViewModel: ObservableObject {
         self.liveActivity = liveActivity
         self.systemAudioServer = systemAudioServer
         self.aiService = aiService
+        transcriptStore.onDelete = { [weak self] deletedID in
+            guard let self, self.continuation?.id == deletedID else { return }
+            self.continuation = nil
+            self.conversation.startTopic(at: 0)
+            // 中止使用已删除会话语境的分段任务，本批仍保留。
+            self.flushPendingBuffer()
+        }
         pipController.onStateChange = { [weak self] active in
             self?.isPictureInPictureActive = active
         }
@@ -323,6 +336,7 @@ final class LiveSessionViewModel: ObservableObject {
         speechRecognizer.stop()
         // 结束前先保存尚未经过 AI 分段的内容。
         flushPendingBuffer()
+        stopTurnAnalysis()
         resetPartialPreview()
         teardownOutputs()
         state = .ended
@@ -359,6 +373,7 @@ final class LiveSessionViewModel: ObservableObject {
             stop()
         } else {
             state = .ended
+            stopTurnAnalysis()
             teardownOutputs()
         }
     }

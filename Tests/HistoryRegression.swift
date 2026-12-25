@@ -41,6 +41,39 @@ struct HistoryRegression {
         let reopened = TranscriptStore(directoryURL: directory)
         try await waitUntil { !reopened.isLoading }
         precondition(reopened.sessions.count == 1 && reopened.sessions.first?.id == fresh.id)
+        let subsequent = recording("继续识别")
+        let combined = reopened.archive(subsequent, continuing: fresh.id)
+        precondition(combined.id == fresh.id && combined.segments.count == 2)
+        precondition(combined.summary == nil && combined.continuations?.first?.previousSummary == "结束")
+        precondition(combined.containsRecording(subsequent.id))
+        precondition(combined.exportText().contains("继续录制"))
+        reopened.setSummary("过期摘要", for: fresh, overwrite: true)
+        precondition(reopened.sessions[0].summary == nil)
+        reopened.updateSegment(subsequent.segments[0].id, in: subsequent.id) { $0.translatedText = "tail" }
+        reopened.updateSpeakerNames([2: "Alice"], for: subsequent.id)
+        let duplicate = reopened.archive(subsequent, continuing: fresh.id)
+        precondition(duplicate.segments.count == 2 && duplicate.segments.last?.translatedText == "tail")
+        precondition(duplicate.nextSpeakerNumber == 3)
+        try await waitUntil {
+            guard let data = try? Data(contentsOf: newURL),
+                  let record = try? decoder.decode(TranscriptSession.self, from: data) else { return false }
+            return record.segments.last?.translatedText == "tail" && record.speakerNames?[2] == "Alice"
+        }
+        let again = TranscriptStore(directoryURL: directory)
+        try await waitUntil { !again.isLoading }
+        precondition(again.sessions.count == 1 && again.sessions[0].containsRecording(subsequent.id))
+        precondition(again.sessions[0].continuations?.first?.previousSummary == "结束")
+        var detached: UUID?
+        again.onDelete = { detached = $0 }
+        again.delete(again.sessions[0])
+        precondition(detached == fresh.id)
+        let newBatch = recording("原会话已被删除")
+        let independent = again.archive(newBatch, continuing: fresh.id)
+        precondition(independent.id == newBatch.id && !independent.containsRecording(fresh.id))
+        let independentURL = directory.appendingPathComponent("\(newBatch.id).json")
+        try await waitUntil { files.fileExists(atPath: independentURL.path) }
+        precondition(!files.fileExists(atPath: newURL.path))
+        print("历史续录、去重、迟到译文、已删除记录及旧摘要隔离检查通过")
         print("历史加载、连续回填、删除与重启检查通过")
     }
 

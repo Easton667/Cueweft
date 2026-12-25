@@ -13,6 +13,8 @@ protocol SpeechRecognizing: AnyObject {
     var onPartialUpdate: ((_ text: String) -> Void)? { get set }
     /// 麦克风原始缓冲（供说话人分离等旁路分析）
     var onMicrophoneBuffer: ((AVAudioPCMBuffer) -> Void)? { get set }
+    /// 已送入识别器的音频与本次分析的时间偏移。
+    var onAnalysisBuffer: (@Sendable (AVAudioPCMBuffer, TimeInterval) -> Void)? { get set }
     /// 发生错误（权限被拒、语言不支持等）
     var onError: ((_ message: String) -> Void)? { get set }
 
