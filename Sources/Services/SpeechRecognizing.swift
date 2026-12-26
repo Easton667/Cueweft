@@ -7,6 +7,8 @@ import Foundation
 protocol SpeechRecognizing: AnyObject {
     /// 识别语言
     var locale: Locale { get set }
+    var chineseLocale: Locale? { get set }
+    var onLanguageNotice: ((String?) -> Void)? { get set }
     /// 识别到一句完整的话（终态结果）
     var onFinalSegment: ((_ text: String, _ startTime: TimeInterval, _ duration: TimeInterval, _ words: [SpeechWordTiming]) -> Void)? { get set }
     /// 实时部分识别结果（用于打字机式预览）

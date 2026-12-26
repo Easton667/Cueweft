@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import Translation
 
 extension LiveSessionViewModel {
     func clearSegments() {
@@ -25,18 +24,6 @@ extension LiveSessionViewModel {
             segments[index].translation.polish(text)
         }
         transcriptStore.updateSegment(segmentID, in: recordingID) { if $0.originalText == original { $0.polishedText = text } }
-    }
-
-    /// 接入 SwiftUI translationTask 提供的系统翻译会话
-    /// 保持 translationTask 的 action 存活：TranslationSession 只在 action 执行期间有效，
-    /// 提前返回后再用旧 session 翻译属于未定义行为，可能出现闪退。
-    func keepTranslationSessionAlive(_ session: TranslationSession, for pair: TranslationLanguagePair) async {
-        guard let token = translationService.attach(session: session, for: pair) else { return }
-        defer { translationService.detach(token: token) }
-        // 仅在 SwiftUI 取消任务时结束会话，空闲期间无需定时唤醒。
-        let lifetime = AsyncStream<Void>.makeStream()
-        defer { lifetime.continuation.finish() }
-        for await _ in lifetime.stream { }
     }
 
     /// 识别突发时合并同一时间窗内的更新，第一条和最后一条都能显示。
@@ -91,6 +78,10 @@ extension LiveSessionViewModel {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.containsSpeechContent(trimmed) else { return }
 
+        // 两种语言必须保留各自的方向，不能把不同语言拼成一个待翻译片段。
+        if let last = pendingChunks.last, languagePolicy.isChinese(last.text) != languagePolicy.isChinese(trimmed) {
+            flushPendingBuffer()
+        }
         // 暂停时落下已识别的尾句，实时气泡继续保持暂停提示。
         let chunk = PendingSpeechChunk(text: trimmed, startTime: startTime, duration: duration, words: words)
         guard !isRecognitionPaused, aiService.isAvailable else {
@@ -210,7 +201,8 @@ extension LiveSessionViewModel {
     }
 
     /// 一次断句只发布一次列表变化，浮窗直接显示最新内容。
-    private func commitSentences(_ sentences: [String], from chunks: [PendingSpeechChunk], plan: SegmentationPlan? = nil) {
+    private func commitSentences(_ input: [String], from chunks: [PendingSpeechChunk], plan: SegmentationPlan? = nil) {
+        let sentences = input.flatMap { languagePolicy.separateLanguages(in: $0) }
         let timings = sentenceTimings(for: sentences, chunks: chunks)
         var batch: [LiveCaptionSegment] = []
         for (sentence, timing) in zip(sentences, timings) {
@@ -219,9 +211,11 @@ extension LiveSessionViewModel {
             let speaker = settings.speakerDiarizationExperiment
                 ? speakerDiarization.speaker(for: timing.start, duration: timing.duration)
                 : nil
-            batch.append(LiveCaptionSegment(CaptionSegment(
+            var value = CaptionSegment(
                 originalText: text, startTime: timing.start, duration: timing.duration, speaker: speaker
-            )))
+            )
+            if languagePolicy.isChinese(text) { value.isChineseSpeech = true }
+            batch.append(LiveCaptionSegment(value))
         }
         guard !batch.isEmpty else { return }
         if settings.smartTurnsEnabled {
@@ -304,17 +298,20 @@ extension LiveSessionViewModel {
     /// 自动翻译和手动重试走同一路径，只把结果回填到原有会话和字幕。
     func requestTranslation(for segment: LiveCaptionSegment, context: String = "", keeping previous: String? = nil) {
         let segmentID = segment.id
-        guard settings.realtimeTranslationEnabled, translationTasks[segmentID] == nil else { return }
+        guard settings.realtimeTranslationEnabled, translationTasks[segmentID] == nil,
+              let direction = languagePolicy.direction(for: segment.originalText) else { return }
+        let translator: any TextTranslating = segment.isChineseSpeech ? reverseTranslationService : translationService
         segment.translation.begin(keeping: previous)
         let token = UUID()
         let contextID = conversation.contextID
         conversation.translationTokens[segmentID] = token
-        let target = targetIdentifier
+        let target = direction.target
         let recordingID = sessionID
         let pair = TranslationLanguagePair(
-            source: Locale.Language(identifier: sourceIdentifier),
-            target: Locale.Language(identifier: targetIdentifier)
+            source: Locale.Language(identifier: direction.source),
+            target: Locale.Language(identifier: direction.target)
         )
+        if state != .listening { objectWillChange.send() }
         translationTasks[segmentID] = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
             defer {
@@ -324,7 +321,7 @@ extension LiveSessionViewModel {
                     if self.state != .listening, self.translationTasks.isEmpty { self.objectWillChange.send() }
                 }
             }
-            let result = await self.translationService.translate(segment.originalText, for: pair, contextual: !context.isEmpty)
+            let result = await translator.translate(segment.originalText, for: pair, contextual: !context.isEmpty)
             guard !Task.isCancelled else { return }
             self.applyTranslation(result, to: segment, in: recordingID)
             // 先显示系统首译。只有语义分析指出歧义时才结合上下文校正，不写入逐句缓存。

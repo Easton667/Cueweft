@@ -57,6 +57,7 @@ struct LiveCaptionSegment: Identifiable {
     var id: UUID { source.id }
     var fragments: [SpeechFragment]? { source.fragments }
     mutating func markTopic() { source.startsTopic = true }
+    var isChineseSpeech: Bool { source.isChineseSpeech == true }
     var startsTopic: Bool { source.startsTopic == true }
     var originalText: String { source.originalText }
     var startTime: TimeInterval { source.startTime }

@@ -65,12 +65,26 @@ struct SettingsView: View {
                 get: { settings.realtimeTranslationEnabled },
                 set: { viewModel.setRealtimeTranslationEnabled($0) }
             ))
+            Picker("英译中时听到中文", selection: Binding(
+                get: { settings.chineseSpeechMode },
+                set: { value in
+                    settings.chineseSpeechMode = value
+                    settings.objectWillChange.send()
+                }
+            )) {
+                ForEach(ChineseSpeechMode.allCases, id: \.self) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            .disabled(!viewModel.canContinueRecording)
             Toggle("识别时保持屏幕常亮", isOn: Binding(
                 get: { settings.keepScreenOnWhileRecognizing },
                 set: { settings.keepScreenOnWhileRecognizing = $0 }
             ))
         } header: {
             Text("实时字幕")
+        } footer: {
+            Text("英译中可同时识别英语和普通话。首次使用可能需要下载系统中文语音模型。关闭实时翻译时只显示原文。")
         }
     }
 

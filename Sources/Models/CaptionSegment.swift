@@ -8,6 +8,8 @@ struct CaptionSegment: Identifiable, Codable, Hashable {
     /// 续接后仍保留各识别片段的原文、时间和 ID，允许稍后按说话人拆回。
     var fragments: [SpeechFragment]?
     var startsTopic: Bool?
+    /// 英译中录制中穿插的中文，旧记录默认为普通源语言。
+    var isChineseSpeech: Bool?
     /// 翻译后的文本（翻译尚未完成时为 nil）
     var translatedText: String?
     /// AI 润色后的译文（未润色时为 nil）
@@ -29,6 +31,7 @@ struct CaptionSegment: Identifiable, Codable, Hashable {
                                   speaker: speaker)
         copy.polishedText = polishedText
         copy.startsTopic = startsTopic
+        copy.isChineseSpeech = isChineseSpeech
         copy.fragments = fragments?.map { $0.shifted(by: offset) }
         return copy
     }

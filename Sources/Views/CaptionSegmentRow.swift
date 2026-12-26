@@ -42,6 +42,7 @@ struct CaptionSegmentRow: View {
 
     let source: Source
     var showsTranslation = true
+    var suppressChineseTranslation = false
     var onRetryTranslation: (() -> Void)?
     var onPolishRequest: (() -> Void)?
     var onWordTap: ((_ word: String, _ sentence: String) -> Void)?
@@ -52,19 +53,20 @@ struct CaptionSegmentRow: View {
     var body: some View {
         let original = source.original
         let accent = CaptionSpeakerStyle.lineColor(for: speaker)
+        let translate = showsTranslation && !(suppressChineseTranslation && CaptionLanguagePolicy.containsHan(original))
         VStack(alignment: .leading, spacing: 6) {
             CaptionOriginalLine(
                 text: original, source: source,
                 onWordTap: source.draft == nil ? onWordTap : nil
             )
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .captionAccentLine(accent, isVisible: !showsTranslation)
+                .captionAccentLine(accent, isVisible: !translate)
                 .contentShape(Rectangle())
                 .onLongPressGesture {
                     let title = source.draft != nil ? "选择实时字幕" : "选择原文"
                     textSelectionRequest = TextSelectionRequest(title: title, text: original)
                 }
-            if showsTranslation {
+            if translate {
                 CaptionTranslationSection(source: source, accent: accent, retry: onRetryTranslation) { translation in
                     textSelectionRequest = TextSelectionRequest(title: "选择译文", text: translation)
                 }
@@ -80,7 +82,7 @@ struct CaptionSegmentRow: View {
             TextSelectionSheet(
                 request: request,
                 polishTitle: translation.polished == nil ? "AI 润色译文" : "重新润色",
-                onPolish: showsTranslation && translation.translated != nil ? onPolishRequest : nil
+                onPolish: translate && translation.translated != nil ? onPolishRequest : nil
             )
         }
     }

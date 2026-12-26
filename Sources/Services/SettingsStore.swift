@@ -20,6 +20,8 @@ final class SettingsStore: ObservableObject {
     @AppStorage("pipOriginalFontScale") private var pipOriginalFontScaleRaw = 1.0
     /// 画中画译文字号缩放
     @AppStorage("pipTranslatedFontScale") private var pipTranslatedFontScaleRaw = 1.0
+    @AppStorage("chineseSpeechMode") var chineseSpeechMode: ChineseSpeechMode = .original
+
     /// 智能分段模型按需下载。
     @AppStorage("smartTurnsEnabled") var smartTurnsEnabled = false
     /// 是否开启实时翻译（录制中可通过主按钮左侧的玻璃按钮切换）

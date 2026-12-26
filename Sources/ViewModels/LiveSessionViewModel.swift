@@ -41,6 +41,7 @@ final class LiveSessionViewModel: ObservableObject {
     @Published var errorMessage: String?
     /// 中性提示（例如已停止识别但系统共享仍在录制）
     @Published var infoMessage: String?
+    @Published var languageNotice: String?
 
     var liveDisplayText: String { preview.text }
 
@@ -82,6 +83,8 @@ final class LiveSessionViewModel: ObservableObject {
 
     let speechRecognizer: any SpeechRecognizing
     let translationService: any TextTranslating
+    let reverseTranslationService = TranslationService()
+    @Published private(set) var reverseTranslationRevision = 0
     let settings: SettingsStore
     let transcriptStore: TranscriptStore
     let liveActivity: LiveActivityService
@@ -104,8 +107,9 @@ final class LiveSessionViewModel: ObservableObject {
     var conversation = ConversationMemory()
     var sessionID = UUID()
     var sessionStart = Date()
-    var sourceIdentifier = ""
-    var targetIdentifier = ""
+    @Published var languagePolicy = CaptionLanguagePolicy(source: "", target: "", mode: .disabled)
+    var sourceIdentifier: String { languagePolicy.source }
+    var targetIdentifier: String { languagePolicy.target }
     var lastActivityPreview: ContinuousClock.Instant?
     var lastPiPPreview: ContinuousClock.Instant?
     var pipPreviewTask: Task<Void, Never>?
@@ -216,6 +220,10 @@ final class LiveSessionViewModel: ObservableObject {
         speakerDiarization.onSpansUpdated = { [weak self] in
             self?.updateCaptionSpeakers()
         }
+        reverseTranslationService.onSessionStalled = { [weak self] in
+            self?.reverseTranslationRevision &+= 1
+        }
+        speechRecognizer.onLanguageNotice = { [weak self] message in self?.languageNotice = message }
         speechRecognizer.onPartialUpdate = { [weak self] text in
             guard let self, !self.isRecognitionPaused else { return }
             self.publishPartialText(text)
@@ -310,13 +318,6 @@ final class LiveSessionViewModel: ObservableObject {
         errorMessage = nil
         resetForNewRecording()
 
-        translationService.setLanguagePair(
-            source: Locale.Language(identifier: sourceIdentifier),
-            target: Locale.Language(identifier: targetIdentifier)
-        )
-
-        guard !Task.isCancelled, audioSourceMode == .microphone else { return }
-        speechRecognizer.locale = Locale(identifier: sourceIdentifier)
         connectMicrophoneSpeakerInput()
         await speechRecognizer.start()
         guard !Task.isCancelled, audioSourceMode == .microphone else { return }

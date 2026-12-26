@@ -93,6 +93,7 @@ extension LiveCaptionsView {
                         CaptionSegmentRow(
                             source: .history(segment),
                             showsTranslation: settings.realtimeTranslationEnabled,
+                            suppressChineseTranslation: segment.isChineseSpeech == true && segment.displayTranslatedText == nil,
                             onWordTap: { word, sentence in
                                 wordLookupRequest = WordLookupRequest(word: word, sentence: sentence)
                             },
@@ -186,6 +187,7 @@ extension LiveCaptionsView {
         return CaptionSegmentRow(
             source: source,
             showsTranslation: settings.realtimeTranslationEnabled,
+            suppressChineseTranslation: viewModel.languagePolicy.mode == .original,
             onRetryTranslation: { if let segment { viewModel.retryTranslation(for: segment) } },
             onPolishRequest: { if let segment { polish(segment.snapshot) } },
             onWordTap: { word, sentence in
@@ -201,8 +203,9 @@ extension LiveCaptionsView {
 
     private func polish(_ segment: CaptionSegment) {
         let recordingID = viewModel.sessionID
+        let target = segment.isChineseSpeech == true ? viewModel.sourceIdentifier : viewModel.targetIdentifier
         Task {
-            guard let polished = await aiService.polish(segment: segment, targetLanguage: viewModel.targetIdentifier) else { return }
+            guard let polished = await aiService.polish(segment: segment, targetLanguage: target) else { return }
             viewModel.applyPolishedText(polished, to: segment.id, original: segment.originalText, in: recordingID)
         }
     }

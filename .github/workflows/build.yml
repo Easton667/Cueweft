@@ -42,7 +42,8 @@ jobs:
             Sources/Models/ConversationBoundary.swift Sources/Models/CaptionText.swift \
             Sources/Models/LiveCaptionSegment.swift Sources/Models/TranscriptSession.swift \
             Sources/Services/ConversationMemory.swift \
-            Sources/Services/SpeechPreviewBuffer.swift \
+            Sources/Models/CaptionLanguagePolicy.swift Sources/Services/SpeechResultTimeline.swift \
+            Sources/Services/SpeechPreviewBuffer.swift Tests/BilingualRegression.swift \
             Sources/Views/LiveCaptionReveal.swift Tests/ConversationRegression.swift \
             Tests/SpeechPreviewRegression.swift -o "$RUNNER_TEMP/cueweft-preview"
           "$RUNNER_TEMP/cueweft-preview"

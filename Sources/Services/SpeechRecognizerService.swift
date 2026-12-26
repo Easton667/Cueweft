@@ -9,6 +9,8 @@ import Speech
 final class SpeechRecognizerService: SpeechRecognizing {
 
     var locale: Locale = Locale(identifier: "zh-Hans")
+    var chineseLocale: Locale?
+    var onLanguageNotice: ((String?) -> Void)?
 
     var onFinalSegment: ((_ text: String, _ startTime: TimeInterval, _ duration: TimeInterval, _ words: [SpeechWordTiming]) -> Void)?
     var onPartialUpdate: ((_ text: String) -> Void)?
@@ -17,9 +19,8 @@ final class SpeechRecognizerService: SpeechRecognizing {
     var onError: ((_ message: String) -> Void)?
 
     private let audioEngine = AVAudioEngine()
-    private var analyzer: SpeechAnalyzer?
-    private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
-    private var resultsTask: Task<Void, Never>?
+    private var analysis: SpeechAnalysisSession?
+    private var speechInput: SpeechInput?
     private var analyzerFormat: AVAudioFormat?
     /// 外部音频重采样放到后台串行队列，避免每个音频包占用主线程
     private let externalAudioQueue = DispatchQueue(label: "com.example.cueweft.external.audio", qos: .userInitiated)
@@ -38,8 +39,6 @@ final class SpeechRecognizerService: SpeechRecognizing {
     )
     private var sessionStartDate = Date()
     private var analysisTimeOffset: TimeInterval = 0
-    private var preview = SpeechPreviewBuffer()
-    private let boundaryFinalizer = SpeechBoundaryFinalizer()
     private var lastSegmentEnd: TimeInterval = 0
 
     // MARK: - 生命周期（麦克风）
@@ -90,7 +89,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
             tearDown()
             return
         }
-        let continuation = inputContinuation
+        let feed = speechInput
 
         // 安装音频 Tap：转换成识别引擎需要的格式后喂入 AnalyzerInput
         if isTapInstalled {
@@ -103,7 +102,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
         let tapFrames = AVAudioFrameCount(min(4096, max(512, format.sampleRate * 0.04)))
         inputNode.installTap(onBus: 0, bufferSize: tapFrames, format: format) { buffer, _ in
             guard let converted = convertSpeechPCM(buffer, using: converter, to: targetFormat) else { return }
-            continuation?.yield(AnalyzerInput(buffer: converted))
+            feed?.submit(converted)
             monitor?(converted, 0)
             micHandler?(converted)
         }
@@ -125,15 +124,13 @@ final class SpeechRecognizerService: SpeechRecognizing {
     }
 
     func discardPreview() {
-        preview.discardPreview()
+        analysis?.discardPreview()
         externalAudioBacklog.removeAll()
     }
 
     private func commitRemainingPreview() {
         guard isRunning else { return }
-        let remaining = preview.fragments
-        preview = SpeechPreviewBuffer()
-        for fragment in remaining {
+        for fragment in analysis?.finishPreview() ?? [] {
             submitSegment(fragment)
         }
     }
@@ -163,7 +160,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
 
     private func failStartup(_ error: Error, generation: Int) {
         guard isCurrent(generation) else { return }
-        let message = (error as? StartupError)?.errorDescription
+        let message = (error as? SpeechAnalysisSession.StartupError)?.errorDescription
             ?? "语音识别启动失败：\(error.localizedDescription)"
         finishAnalysisWithError(message)
     }
@@ -190,7 +187,7 @@ final class SpeechRecognizerService: SpeechRecognizing {
     var isExternalAudioRunning: Bool { isRunning && isExternalAudio }
 
     func appendExternalBuffer(_ buffer: AVAudioPCMBuffer) {
-        guard isExternalAudioRunning, let continuation = inputContinuation, let targetFormat = analyzerFormat else {
+        guard isExternalAudioRunning, let feed = speechInput, let targetFormat = analyzerFormat else {
             externalAudioBacklog.append((buffer, Date()))
             return
         }
@@ -204,14 +201,14 @@ final class SpeechRecognizerService: SpeechRecognizing {
             defer { pendingConversion.signal() }
             autoreleasepool {
                 guard let converted = converterBox.convert(buffer, to: targetFormat) else { return }
-                continuation.yield(AnalyzerInput(buffer: converted))
+                feed.submit(converted)
                 monitor?(converted, offset)
             }
         }
     }
 
     private func flushExternalAudioBacklog() {
-        guard isExternalAudioRunning, inputContinuation != nil, analyzerFormat != nil else { return }
+        guard isExternalAudioRunning, speechInput != nil, analyzerFormat != nil else { return }
         while let packet = externalAudioBacklog.popFirst() {
             appendExternalBuffer(packet.buffer)
         }
@@ -219,124 +216,41 @@ final class SpeechRecognizerService: SpeechRecognizing {
 
     // MARK: - 引擎准备
 
-    private enum StartupError: LocalizedError {
-        case unsupportedDevice
-        case unsupportedLocale(String)
-        case missingAudioFormat
-        case modelInstallation(Error)
-
-        var errorDescription: String? {
-            switch self {
-            case .unsupportedDevice:
-                return "当前设备不支持新一代本机识别。"
-            case .unsupportedLocale(let identifier):
-                return "当前引擎暂不支持所选语言（\(identifier)）。"
-            case .missingAudioFormat:
-                return "语音识别无法取得可用的音频格式。"
-            case .modelInstallation(let error):
-                return "语音模型安装失败：\(error.localizedDescription)"
-            }
-        }
-    }
-
-    /// 准备期间只使用局部变量。取消或超时的启动不能覆盖新会话的格式或输入流。
     private func startAnalysis(generation: Int) async throws {
         #if CUEWEFT_DIAGNOSTICS
         CaptionTimings.beginAnalysis()
         #endif
-        guard SpeechTranscriber.isAvailable else { throw StartupError.unsupportedDevice }
-        let requestedLocale = locale
-        let supportedLocale = await SpeechTranscriber.supportedLocale(equivalentTo: requestedLocale)
-        guard isCurrent(generation) else { return }
-        guard let supportedLocale else { throw StartupError.unsupportedLocale(requestedLocale.identifier) }
-
-        // volatile + fast：优先保证边说边出字，避免结果攒到一段结束才刷新
-        let transcriber = SpeechTranscriber(
-            locale: supportedLocale,
-            transcriptionOptions: [],
-            reportingOptions: [.volatileResults, .fastResults],
-            attributeOptions: [.audioTimeRange]
+        let session = SpeechAnalysisSession()
+        analysis = session
+        session.onUpdate = { [weak self] ready, preview in
+            guard let self, self.isCurrent(generation), self.isRunning else { return }
+            #if CUEWEFT_DIAGNOSTICS
+            if !ready.isEmpty || !preview.isEmpty { CaptionTimings.receivedText() }
+            #endif
+            for fragment in ready { self.submitSegment(fragment) }
+            self.onPartialUpdate?(preview)
+        }
+        session.onFailure = { [weak self] message in
+            guard let self, self.isCurrent(generation) else { return }
+            self.finishAnalysisWithError(message)
+        }
+        session.onNotice = { [weak self] message in
+            guard let self, self.isCurrent(generation) else { return }
+            self.onLanguageNotice?(message)
+        }
+        let (format, feed) = try await session.start(
+            locale: locale, chineseLocale: chineseLocale, capacity: Self.audioBufferLimit
         )
-        try await installModelIfNeeded(for: supportedLocale, transcriber: transcriber)
         guard isCurrent(generation) else { return }
-        let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
-        guard isCurrent(generation) else { return }
-        guard let format else { throw StartupError.missingAudioFormat }
-
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
-        self.analyzer = analyzer
-        try? await analyzer.prepareToAnalyze(in: format)
-        guard isCurrent(generation) else { return }
-
-        // 识别器落后时保留近期音频，避免待分析的 PCM 持续积压。
-        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream(
-            bufferingPolicy: .bufferingNewest(Self.audioBufferLimit)
-        )
         analyzerFormat = format
-        inputContinuation = continuation
+        speechInput = feed
         sessionStartDate = Date()
         analysisTimeOffset = 0
         lastSegmentEnd = 0
-        startResultsLoop(with: transcriber, generation: generation)
-        try await analyzer.start(inputSequence: stream)
-        guard isCurrent(generation) else { return }
         isRunning = true
         #if CUEWEFT_DIAGNOSTICS
         CaptionTimings.analyzerReady()
         #endif
-    }
-
-    private func installModelIfNeeded(for locale: Locale, transcriber: SpeechTranscriber) async throws {
-        let installed = await SpeechTranscriber.installedLocales
-        let isInstalled = installed.contains { $0.identifier(.bcp47) == locale.identifier(.bcp47) }
-        guard !isInstalled else { return }
-        do {
-            try Task.checkCancellation()
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                try Task.checkCancellation()
-                try await request.downloadAndInstall()
-            }
-        } catch {
-            throw StartupError.modelInstallation(error)
-        }
-    }
-
-    private func startResultsLoop(with transcriber: SpeechTranscriber, generation: Int) {
-        // 在主 actor 外消费结果，避免实时字幕被攒到一整段处理完才刷新。
-        resultsTask = Task.detached { [weak self] in
-            do {
-                for try await result in transcriber.results {
-                    guard !Task.isCancelled else { return }
-                    await self?.receiveResult(result, generation: generation)
-                }
-            } catch {
-                await self?.handleResultsEnded(generation: generation, message: "识别中断：\(error.localizedDescription)")
-                return
-            }
-            await self?.handleResultsEnded(generation: generation, message: "语音识别意外结束。")
-        }
-    }
-
-    private func receiveResult(_ result: SpeechTranscriber.Result, generation: Int) {
-        guard isCurrent(generation), isRunning else { return }
-        let ready = preview.apply(
-            result.text, range: result.range, finalizedTo: result.resultsFinalizationTime, isFinal: result.isFinal
-        )
-        #if CUEWEFT_DIAGNOSTICS
-        if !ready.isEmpty || !preview.fragments.isEmpty { CaptionTimings.receivedText() }
-        #endif
-        for fragment in ready {
-            submitSegment(fragment)
-        }
-        onPartialUpdate?(CaptionText.join(preview.fragments.map(\.text)))
-        if !result.isFinal, let analyzer {
-            boundaryFinalizer.requestIfNeeded(for: preview, analyzer: analyzer)
-        }
-    }
-
-    private func handleResultsEnded(generation: Int, message: String) {
-        guard isCurrent(generation) else { return }
-        finishAnalysisWithError(message)
     }
 
     // MARK: - 收尾
@@ -357,13 +271,10 @@ final class SpeechRecognizerService: SpeechRecognizing {
         if !preserveBufferedAudio {
             externalAudioBacklog.removeAll()
         }
-        preview = SpeechPreviewBuffer()
-        boundaryFinalizer.reset()
-
-        inputContinuation?.finish()
-        inputContinuation = nil
-        resultsTask?.cancel()
-        resultsTask = nil
+        analysis?.stop()
+        analysis = nil
+        speechInput = nil
+        onLanguageNotice?(nil)
 
         if audioEngine.isRunning {
             audioEngine.stop()
@@ -373,11 +284,6 @@ final class SpeechRecognizerService: SpeechRecognizing {
             isTapInstalled = false
         }
 
-        if let analyzer {
-            // 尾句已经提交，结果流已取消，可以直接释放未消费的音频。
-            Task { await analyzer.cancelAndFinishNow() }
-        }
-        analyzer = nil
         analyzerFormat = nil
         if deactivateAudioSession, hasMicrophoneAudioSession {
             hasMicrophoneAudioSession = false

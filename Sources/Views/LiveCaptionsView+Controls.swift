@@ -15,6 +15,14 @@ extension LiveCaptionsView {
                     .onTapGesture { viewModel.dismissError() }
             }
 
+            if let notice = viewModel.languageNotice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .onTapGesture { viewModel.languageNotice = nil }
+            }
+
             if let message = viewModel.infoMessage {
                 Text(message)
                     .font(.footnote)

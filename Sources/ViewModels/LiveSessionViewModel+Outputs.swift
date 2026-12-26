@@ -90,8 +90,19 @@ extension LiveSessionViewModel {
         if let selected = continuation {
             continuation = transcriptStore.sessions.first { $0.id == selected.id }
         }
-        sourceIdentifier = continuation?.sourceLanguageIdentifier ?? settings.sourceLanguageIdentifier
-        targetIdentifier = continuation?.targetLanguageIdentifier ?? settings.targetLanguageIdentifier
+        languagePolicy = CaptionLanguagePolicy(
+            source: continuation?.sourceLanguageIdentifier ?? settings.sourceLanguageIdentifier,
+            target: continuation?.targetLanguageIdentifier ?? settings.targetLanguageIdentifier,
+            mode: settings.chineseSpeechMode
+        )
+        speechRecognizer.locale = Locale(identifier: sourceIdentifier)
+        speechRecognizer.chineseLocale = languagePolicy.additionalLocale
+        let source = Locale.Language(identifier: sourceIdentifier)
+        let target = Locale.Language(identifier: targetIdentifier)
+        translationService.setLanguagePair(source: source, target: target)
+        if languagePolicy.mode == .reverse {
+            reverseTranslationService.setLanguagePair(source: target, target: source)
+        }
         conversation.reset(previous: settings.smartTurnsEnabled ? continuation : nil,
                            includeNames: settings.speakerNameRecognitionEnabled)
         if audioSourceMode == .microphone { startTurnAnalysis() }

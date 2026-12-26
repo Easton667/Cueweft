@@ -8,6 +8,7 @@ import Speech
 // xcrun swiftc -target "$(uname -m)-apple-macos26.0" Sources/Models/CaptionText.swift Sources/Models/ConversationBoundary.swift \
 //   Sources/Models/CaptionSpeaker.swift Sources/Models/CaptionSegment.swift Sources/Models/LiveCaptionSegment.swift \
 //   Sources/Models/TranscriptSession.swift Sources/Services/ConversationMemory.swift \
+//   Sources/Models/CaptionLanguagePolicy.swift Sources/Services/SpeechResultTimeline.swift Tests/BilingualRegression.swift \
 //   Sources/Services/SpeechPreviewBuffer.swift Sources/Views/LiveCaptionReveal.swift \
 //   Tests/ConversationRegression.swift Tests/SpeechPreviewRegression.swift -o /tmp/cueweft-preview && /tmp/cueweft-preview
 @main
@@ -36,6 +37,7 @@ struct SpeechPreviewRegression {
     }
 
     static func main() {
+        bilingualRecognition()
         repeatedResults()
         shiftedReplay()
         untimedReplay()

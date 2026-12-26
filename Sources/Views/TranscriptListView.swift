@@ -332,6 +332,7 @@ private struct TranscriptDetailView: View {
     ) -> some View {
         CaptionSegmentRow(
             source: .history(segment),
+            suppressChineseTranslation: segment.isChineseSpeech == true && segment.displayTranslatedText == nil,
             onPolishRequest: { polish(segment) },
             onWordTap: lookupWord,
             speaker: segment.speaker
@@ -378,7 +379,7 @@ private struct TranscriptDetailView: View {
         Task {
             guard let polished = await aiService.polish(
                 segment: segment,
-                targetLanguage: snapshot.targetLanguageIdentifier
+                targetLanguage: segment.isChineseSpeech == true ? snapshot.sourceLanguageIdentifier : snapshot.targetLanguageIdentifier
             ) else { return }
             store.updateSegment(segment.id, in: snapshot.id) { $0.polishedText = polished }
         }

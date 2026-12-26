@@ -6,6 +6,7 @@ struct SpeechFragment: Codable, Hashable {
     private(set) var start: TimeInterval
     let duration: TimeInterval
     let createdAt: Date
+    let isChineseSpeech: Bool?
 
     init(_ segment: CaptionSegment) {
         id = segment.id
@@ -13,6 +14,7 @@ struct SpeechFragment: Codable, Hashable {
         start = segment.startTime
         duration = segment.duration ?? 0
         createdAt = segment.createdAt
+        isChineseSpeech = segment.isChineseSpeech
     }
 
     func shifted(by offset: TimeInterval) -> Self {
@@ -22,8 +24,10 @@ struct SpeechFragment: Codable, Hashable {
     }
 
     func segment(speaker: CaptionSpeaker?) -> CaptionSegment {
-        CaptionSegment(id: id, originalText: text, startTime: start, duration: duration,
-                       createdAt: createdAt, speaker: speaker)
+        var value = CaptionSegment(id: id, originalText: text, startTime: start, duration: duration,
+                                   createdAt: createdAt, speaker: speaker)
+        value.isChineseSpeech = isChineseSpeech
+        return value
     }
 }
 
@@ -98,7 +102,8 @@ enum ConversationBoundary {
         let end = last.startTime + (last.duration ?? 0)
         let gap = next.startTime - end
         let text = last.originalText
-        guard advice != .separate, advice != .topic, gap >= -0.12, gap < 3,
+        guard (last.isChineseSpeech == true) == (next.isChineseSpeech == true),
+              advice != .separate, advice != .topic, gap >= -0.12, gap < 3,
               next.startTime > last.startTime, next.startTime + (next.duration ?? 0) > end,
               (last.duration ?? 0) > 0, (next.duration ?? 0) > 0,
               next.startTime - last.startTime < 15, last.polishedText == nil,
@@ -147,7 +152,8 @@ enum ConversationBoundary {
                 speaker = left
             }
             let next = part.segment(speaker: speaker)
-            if let speaker, let last = rows.last, last.speaker?.number == speaker.number {
+            if let speaker, let last = rows.last, last.speaker?.number == speaker.number,
+               last.isChineseSpeech == next.isChineseSpeech {
                 rows[rows.count - 1] = joined(last, next)
             } else {
                 rows.append(next)
@@ -167,6 +173,7 @@ enum ConversationBoundary {
         )
         result.fragments = (first.fragments ?? [SpeechFragment(first)]) + (next.fragments ?? [SpeechFragment(next)])
         result.startsTopic = first.startsTopic
+        result.isChineseSpeech = first.isChineseSpeech
         return result
     }
 }

@@ -286,12 +286,6 @@ extension LiveSessionViewModel {
         resetPartialPreview()
         systemAudio.recognitionTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            self.translationService.setLanguagePair(
-                source: Locale.Language(identifier: self.sourceIdentifier),
-                target: Locale.Language(identifier: self.targetIdentifier)
-            )
-            guard !Task.isCancelled else { return }
-            self.speechRecognizer.locale = Locale(identifier: self.sourceIdentifier)
             self.startTurnAnalysis()
             await self.speechRecognizer.startExternalAudio(sessionStartedAt: self.sessionStart)
             guard !Task.isCancelled else { return }
